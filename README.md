@@ -10,7 +10,7 @@ Phase 1 established the React + TypeScript + Vite frontend shell and FastAPI ser
 
 - `frontend/` — React, TypeScript, Vite, Tailwind, routing, API client, Recharts.
 - `backend/` — FastAPI, SQLAlchemy 2, Pydantic, Alembic, auth, domain APIs.
-- `ml_training/` — reserved for data preparation and model evaluation workflows.
+- [ml_training/](ml_training/README.md) — Phase 6 local webcam pipeline, CPU/GPU timings, evaluation tools and required dataset formats. Classroom accuracy evaluation is pending.
 - `docs/` — architecture and API notes.
 
 ## Local development

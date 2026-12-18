@@ -16,3 +16,4 @@ coverage/
 *.sqlite3
 .idea/
 .vscode/
+/Ultralytics/

@@ -1,0 +1,11 @@
+*
+!*.py
+!requirements*.txt
+!.gitignore
+!README.md
+!*/
+.venv/
+private/
+weights/
+runs/
+__pycache__/
