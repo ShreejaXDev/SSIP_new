@@ -22,9 +22,9 @@ import HodFacultyPage from './pages/HodFacultyPage'
 
 function AdminRoutes() {
   const { user, loading } = useAuth()
-  if (loading) return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] text-sm text-[#71827c]">Checking your session…</div>
+  if (loading) return <div className="grid min-h-screen place-items-center bg-[#FAFAFA] text-sm text-[#64748B]">Checking your session…</div>
   if (!user) return <Navigate to="/login" replace />
-  if (user.role !== 'admin') return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] p-6 text-center text-[#203330]"><div><h1 className="text-2xl font-semibold">Admin access required</h1><p className="mt-2 text-sm text-[#71827c]">Your account does not have access to this panel.</p></div></div>
+  if (user.role !== 'admin') return <div className="grid min-h-screen place-items-center bg-[#FAFAFA] p-6 text-center text-[#1E293B]"><div><h1 className="text-2xl font-semibold">Admin access required</h1><p className="mt-2 text-sm text-[#64748B]">Your account does not have access to this panel.</p></div></div>
   return <Routes>
     <Route element={<AdminLayout />}>
       <Route index element={<DashboardPage />} />
@@ -40,9 +40,9 @@ function AdminRoutes() {
 
 function FacultyRoutes() {
   const { user, loading } = useAuth()
-  if (loading) return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] text-sm text-[#71827c]">Checking your session…</div>
+  if (loading) return <div className="grid min-h-screen place-items-center bg-[#FAFAFA] text-sm text-[#64748B]">Checking your session…</div>
   if (!user) return <Navigate to="/faculty/login" replace />
-  if (user.role !== 'faculty') return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] p-6 text-center text-[#203330]"><div><h1 className="text-2xl font-semibold">Faculty access required</h1><p className="mt-2 text-sm text-[#71827c]">Your account does not have access to this workspace.</p></div></div>
+  if (user.role !== 'faculty') return <div className="grid min-h-screen place-items-center bg-[#FAFAFA] p-6 text-center text-[#1E293B]"><div><h1 className="text-2xl font-semibold">Faculty access required</h1><p className="mt-2 text-sm text-[#64748B]">Your account does not have access to this workspace.</p></div></div>
   return <Routes><Route element={<FacultyLayout />}>
     <Route index element={<FacultyDashboardPage />} />
     <Route path="timetable" element={<FacultyDashboardPage showGreeting={false} />} />
@@ -58,9 +58,9 @@ function FacultyRoutes() {
 
 function HodRoutes() {
   const { user, loading } = useAuth()
-  if (loading) return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] text-sm text-[#71827c]">Checking your session…</div>
+  if (loading) return <div className="grid min-h-screen place-items-center bg-[#FAFAFA] text-sm text-[#64748B]">Checking your session…</div>
   if (!user) return <Navigate to="/hod/login" replace />
-  if (user.role !== 'hod') return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] p-6 text-center text-[#203330]"><div><h1 className="text-2xl font-semibold">HOD access required</h1><p className="mt-2 text-sm text-[#71827c]">Your account does not have access to this workspace.</p></div></div>
+  if (user.role !== 'hod') return <div className="grid min-h-screen place-items-center bg-[#FAFAFA] p-6 text-center text-[#1E293B]"><div><h1 className="text-2xl font-semibold">HOD access required</h1><p className="mt-2 text-sm text-[#64748B]">Your account does not have access to this workspace.</p></div></div>
   return <Routes><Route element={<FacultyLayout />}>
     <Route index element={<HodDashboardPage />} />
     <Route path="timetable" element={<FacultyDashboardPage showGreeting={false} />} />

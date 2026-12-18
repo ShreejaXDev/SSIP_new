@@ -4,7 +4,7 @@ Fresh implementation of the VargDarpan classroom attendance and academic analyti
 
 ## Repository status
 
-Phase 1 established the React + TypeScript + Vite frontend shell and FastAPI service. Phase 2 added normalized PostgreSQL models, Alembic, signed-token authentication, and department-scoped academic/timetable APIs. Phase 3 added the Admin dashboard, staff/student account management, academic structure management, and consent records. Phase 4 added the Faculty lecture, attendance, history, and reporting workflow. Phase 5 adds the HOD workspace and department-level timetable, student, faculty, and lecture oversight. The visual style is a temporary foundation because the legacy repository URL and assets were not included; the original brand can be applied after those references are supplied. Neon credentials are not committed; set `DATABASE_URL` in `backend/.env` before applying migrations.
+Phase 1 established the React + TypeScript + Vite frontend shell and FastAPI service. Phase 2 added normalized PostgreSQL models, Alembic, signed-token authentication, and department-scoped academic/timetable APIs. Phase 3 added the Admin dashboard, staff/student account management, academic structure management, and consent records. Phase 4 added the Faculty lecture, attendance, history, and reporting workflow. Phase 5 adds the HOD workspace and department-level timetable, student, faculty, and lecture oversight. The logo and primary palette come from the original VargDarpan repository at revision a27a0a1. Neon credentials are not committed; set `DATABASE_URL` in `backend/.env` before applying migrations.
 
 ## Layout
 

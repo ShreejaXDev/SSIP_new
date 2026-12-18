@@ -12,7 +12,7 @@ export default function LoginPage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   if (user?.role === 'admin') return <Navigate to="/" replace />
-  if (user) return <main className="grid min-h-screen place-items-center bg-[#f4f5f0] px-5 text-center text-[#203330]"><div><h1 className="text-2xl font-semibold">Admin access required</h1><p className="mt-2 text-sm text-[#71827c]">This account is not authorized for the Admin panel.</p><button className="mt-5 underline" onClick={logout}>Sign out</button></div></main>
+  if (user) return <main className="grid min-h-screen place-items-center bg-[#FAFAFA] px-5 text-center text-[#1E293B]"><div><h1 className="text-2xl font-semibold">Admin access required</h1><p className="mt-2 text-sm text-[#64748B]">This account is not authorized for the Admin panel.</p><button className="mt-5 underline" onClick={logout}>Sign out</button></div></main>
 
   async function submit(event: FormEvent) {
     event.preventDefault(); setError(''); setBusy(true)
@@ -23,9 +23,9 @@ export default function LoginPage() {
     } catch (reason) { setError(errorMessage(reason)) } finally { setBusy(false) }
   }
 
-  return <main className="grid min-h-screen place-items-center bg-[#f4f5f0] px-5 py-12 text-[#203330]">
+  return <main className="grid min-h-screen place-items-center bg-[#FAFAFA] px-5 py-12 text-[#1E293B]">
     <div className="w-full max-w-md">
-      <div className="mb-7 text-center"><div className="mx-auto grid size-12 place-items-center rounded-2xl bg-[#193d38] font-semibold text-white">VD</div><p className="mt-4 text-sm text-[#6c7b75]">VargDarpan 2.0 · Administration</p><h1 className="mt-2 text-3xl font-semibold tracking-tight">Welcome back</h1></div>
+      <div className="mb-7 text-center"><img src="/logo.png" alt="" className="mx-auto size-36 rounded-2xl object-contain" /><p className="mt-4 text-sm text-[#6c7b75]">VargDarpan 2.0 · Administration</p><h1 className="mt-2 text-3xl font-semibold tracking-tight">Welcome back</h1></div>
       <Card><form onSubmit={submit} className="space-y-5">
         {error && <Notice tone="error">{error}</Notice>}
         <Field label="Email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} />

@@ -18,6 +18,6 @@ export default function DashboardPage() {
   return <>
     <PageTitle title="Overview" detail="A live summary of the institution's registered academic structure." />
     {error && <Notice tone="error">{error}</Notice>}
-    {loading ? <p className="text-sm text-[#71827c]">Loading dashboard…</p> : counts && <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{cards.map(([key, label]) => <Card key={key}><p className="text-sm text-[#71827c]">{label}</p><p className="mt-3 text-4xl font-semibold tracking-tight">{counts[key].toLocaleString()}</p></Card>)}</div>}
+    {loading ? <p className="text-sm text-[#64748B]">Loading dashboard…</p> : counts && <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{cards.map(([key, label]) => <Card key={key}><p className="text-sm text-[#64748B]">{label}</p><p className="mt-3 text-4xl font-semibold tracking-tight">{counts[key].toLocaleString()}</p></Card>)}</div>}
   </>
 }
