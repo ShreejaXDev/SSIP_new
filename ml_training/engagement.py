@@ -55,6 +55,8 @@ def train(path, output):
             rows, target = windows.setdefault(key, ([], label))
             if target != label:
                 raise ValueError('Inconsistent labels')
+            if r.get('status') == 'missing':
+                continue
             rows.append([float(r[k]) for k in ['seconds', 'quality', *FIELDS[:3]]])
     sets = {s: [] for s in ('train', 'validation', 'test')}
     for (student, _, _), (rows, label) in windows.items():
@@ -68,15 +70,27 @@ def train(path, output):
     model = dict(mean=scaler.mean_.tolist(), scale=scaler.scale_.tolist(),
                  coef=clf.coef_.tolist(), intercept=clf.intercept_.tolist(),
                  classes=clf.classes_.tolist())
+    reports = {}
     for split in ('validation', 'test'):
         if not sets[split]:
             raise ValueError('Missing evaluation split')
         truth = [y for _, y in sets[split]]
         preds = [predict(model, rows)[0] for rows, _ in sets[split]]
-        print(split, 'accuracy', np.mean(np.equal(truth, preds)))
+        covered = [i for i, label in enumerate(preds) if label in LABELS]
+        reports[split] = {
+            'windows': len(truth), 'coverage': len(covered)/len(truth),
+            'accuracy': float(np.mean(np.equal(truth, preds))),
+            'accuracy_when_scored': (sum(truth[i] == preds[i] for i in covered)/len(covered)
+                                     if covered else None),
+            'metrics': classification_report(truth, preds, labels=LABELS, zero_division=0, output_dict=True),
+            'order': LABELS + ['insufficient_evidence'],
+            'confusion': confusion_matrix(truth, preds, labels=LABELS + ['insufficient_evidence']).tolist(),
+        }
+        print(split, 'accuracy', reports[split]['accuracy'], 'coverage', reports[split]['coverage'])
         print(classification_report(truth, preds, labels=LABELS, zero_division=0))
         print(confusion_matrix(truth, preds, labels=LABELS + ['insufficient_evidence']))
     output.write_text(json.dumps(model))
+    output.with_suffix('.metrics.json').write_text(json.dumps(reports, indent=2))
 
 
 if __name__ == '__main__':

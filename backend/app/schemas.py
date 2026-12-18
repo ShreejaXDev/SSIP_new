@@ -293,6 +293,21 @@ class LectureStartInput(BaseModel):
     topic: str | None = Field(default=None, max_length=240)
 
 
+class VisionObservationInput(BaseModel):
+    observed_at: datetime
+    student_id: uuid.UUID | None = None
+    score: float | None = Field(default=None, ge=0, le=1)
+    category: str = Field(pattern="^(low|moderate|high|insufficient_evidence)$")
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    quality: float | None = Field(default=None, ge=0, le=1)
+    indicators: dict[str, object] = Field(default_factory=dict)
+    tracker_id: str | None = Field(default=None, max_length=80)
+
+
+class VisionObservationBatch(BaseModel):
+    observations: list[VisionObservationInput] = Field(min_length=1, max_length=500)
+
+
 class AttendanceCorrection(BaseModel):
     status: str = Field(pattern="^(present|absent)$")
 

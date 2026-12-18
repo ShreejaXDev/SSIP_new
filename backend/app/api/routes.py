@@ -17,14 +17,15 @@ from app.schemas import (AcademicYearCreate, AcademicYearOutput, AttendanceCorre
                         HODStudentOutput,
                         SubjectCreate, SubjectOutput,
                         LectureStartInput, PasswordChangeInput, ProfileUpdate, TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
-                        UserUpdate)
+                        UserUpdate, VisionObservationBatch)
 from app.security import create_access_token, hash_password, verify_password
 from app.services.lecture_workflow import (CLASSROOM_TZ, attendance_counts, attendance_report,
                                            create_final_report, faculty_profile,
                                            faculty_timetable, finalize_attendance,
                                            owned_session, report_payload, session_payload,
                                            set_attendance, start_lecture,
-                                           student_engagement_payload, can_access_timetable_entry)
+                                           student_engagement_payload, can_access_timetable_entry,
+                                           save_vision_observations, finalize_engagement)
 
 router = APIRouter(prefix="/api")
 
@@ -727,6 +728,15 @@ def start_lecture_engagement(session_id: uuid.UUID, db: Db, user: CurrentUser):
     return session_payload(db, session)
 
 
+@router.post("/faculty/lectures/{session_id}/vision-observations")
+def ingest_vision_observations(session_id: uuid.UUID, body: VisionObservationBatch, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    count = save_vision_observations(db, session, [item.model_dump() for item in body.observations])
+    audit(db, user, "engagement.observations_ingested", "lecture_session", session.id)
+    db.commit()
+    return {"lecture_session_id": session.id, "accepted": count}
+
+
 @router.post("/faculty/lectures/{session_id}/end")
 def end_faculty_lecture(session_id: uuid.UUID, db: Db, user: CurrentUser):
     session = owned_session(db, user, session_id)
@@ -741,6 +751,7 @@ def end_faculty_lecture(session_id: uuid.UUID, db: Db, user: CurrentUser):
         return {"session": session_payload(db, session), "report": None, "message": message}
     if session.status != LectureStatus.ENGAGEMENT_MONITORING:
         raise HTTPException(409, "Lecture cannot be ended from its current state")
+    finalize_engagement(db, session)
     session.status = LectureStatus.COMPLETED
     session.ended_at = datetime.now(timezone.utc)
     create_final_report(db, session)

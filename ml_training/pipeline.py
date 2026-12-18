@@ -60,20 +60,24 @@ class Pipeline:
         self.windows = defaultdict(deque)
         self.last_time = -1
 
-    def process(self, frame, seconds, gallery, phase):
+    def process(self, frame, seconds, gallery, phase, *, annotated=False):
+        if annotated and (gallery or phase != 'engagement'):
+            raise ValueError('Annotated video requires an empty gallery and engagement phase')
         if seconds <= self.last_time or phase not in ('attendance', 'engagement'):
             raise ValueError('Expected increasing lecture time and a valid phase')
         self.last_time = seconds
         result = self.pose.track(frame, persist=True, device=self.device, imgsz=self.size,
                                  tracker='bytetrack.yaml', verbose=False, conf=.3)[0]
         rows = self.faces.detect(frame)
-        vectors = [self.faces.encode(frame, row) for row in rows]
+        vectors = [None if annotated else self.faces.encode(frame, row) for row in rows]
         out = dict(people=len(result.boxes), faces=len(rows), encoded=sum(v is not None for v in vectors),
                    tracks=0, landmarks=0, present=[], observations=[])
         if not result.boxes.is_track:
             return out
         boxes = result.boxes.xyxy.cpu().numpy()
         tracks = result.boxes.id.int().tolist()
+        if annotated:
+            out['boxes'] = dict(zip(tracks, boxes.tolist()))
         out['tracks'] = len(tracks)
         poses = result.keypoints.data.cpu().numpy()
         links = defaultdict(list)

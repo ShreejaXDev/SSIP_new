@@ -2,6 +2,7 @@ import json
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from statistics import mean
+from collections import defaultdict
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -170,6 +171,45 @@ def create_final_report(db: Session, session: LectureSession) -> LectureReport:
     report.attendance_percentage = round((present / total) * 100, 2) if total else 0.0
     report.average_engagement = round(average_engagement, 4) if average_engagement is not None else None
     return report
+
+
+def save_vision_observations(db: Session, session: LectureSession, observations: list[dict]) -> int:
+    if session.status != LectureStatus.ENGAGEMENT_MONITORING:
+        raise HTTPException(409, "Lecture is not accepting engagement observations")
+    enrolled = {row.id for row in db.query(Student.id).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).all()}
+    for item in observations:
+        student_id = item.get("student_id")
+        if student_id is not None and student_id not in enrolled:
+            raise HTTPException(422, "Observation student is not enrolled in this lecture division")
+        db.add(EngagementObservation(
+            lecture_session_id=session.id, student_id=student_id,
+            observed_at=item["observed_at"], score=item.get("score"),
+            confidence=item.get("confidence"), quality=item.get("quality"),
+            indicators_json=json.dumps(item.get("indicators") or {}, separators=(",", ":")),
+            tracker_id=item.get("tracker_id")))
+    return len(observations)
+
+
+def finalize_engagement(db: Session, session: LectureSession) -> int:
+    observations = db.query(EngagementObservation).filter(
+        EngagementObservation.lecture_session_id == session.id,
+        EngagementObservation.student_id.is_not(None),
+        EngagementObservation.score.is_not(None)).all()
+    grouped: dict[uuid.UUID, list[EngagementObservation]] = defaultdict(list)
+    for observation in observations:
+        grouped[observation.student_id].append(observation)
+    for student_id, rows in grouped.items():
+        score = round(mean([row.score for row in rows]), 4)
+        category = "high" if score >= .75 else "moderate" if score >= .45 else "low"
+        summary = db.query(StudentEngagementSummary).filter_by(lecture_session_id=session.id, student_id=student_id).first()
+        if not summary:
+            summary = StudentEngagementSummary(lecture_session_id=session.id, student_id=student_id)
+            db.add(summary)
+        summary.score = score
+        summary.category = category
+        summary.evidence_minutes = round(len(rows) / 4, 2)
+    db.flush()
+    return len(grouped)
 
 
 def attendance_report(db: Session, session: LectureSession) -> dict:

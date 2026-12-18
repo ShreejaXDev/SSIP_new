@@ -17,7 +17,7 @@ class Settings(BaseSettings):
         if self.app_env.lower() in {"production", "prod"}:
             if self.database_url.startswith("sqlite"):
                 raise ValueError("Production requires a PostgreSQL DATABASE_URL")
-            if self.jwt_secret_key == "local-development-only-change-me" or len(self.jwt_secret_key) < 32:
+            if self.jwt_secret_key in {"local-development-only-change-me", "replace-with-a-long-random-secret"} or len(self.jwt_secret_key) < 32:
                 raise ValueError("Production requires a JWT_SECRET_KEY of at least 32 characters")
         return self
 

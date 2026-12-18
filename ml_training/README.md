@@ -1,5 +1,18 @@
 # Phase 6 | Local vision experiments
 
+## Preparing consented classroom recordings
+
+From ml_training with the environment activated and weights installed, run
+`python prepare.py private/classroom --init` to create empty CSV templates. Existing files are preserved.
+
+1. In clips.csv use one constant-frame-rate local video per session. Supply a stable session pseudonym, split (train, validation or test), video filename, corresponding boxes filename and consent. Enter yes only when everyone recorded has consented to this use. File paths are relative to the manifest folder. Keep each student and lecture in one split. Use consistent pseudonyms throughout. Exact repeated files are rejected, but you must group re-encoded or trimmed copies yourself.
+2. Copy boxes.csv for each session. Follow the tracking format below, matching person to the student pseudonym. Use original frame numbers and pixel coordinates.
+3. In labels.csv use one row per session, student and zero-based 15-second window. Window 0 covers seconds 0 through just before 15. Use independent labels of low, moderate or high observable participation. Define the rubric per activity before annotation, have reviewers label independently and document excluded disagreements. Omit unobservable windows from human labels. Include all three classes in training.
+4. Run `python prepare.py private/classroom --hz 5` (add `--device 0` for CUDA). Processing uses face detection, landmarks and pose without creating face embeddings. A track must overlap exactly one annotation at IoU ≥ 0.5 and vice versa. Ambiguous pairs are skipped. The extractor refuses to replace an existing windows.csv.
+5. Run `python engagement.py private/classroom/windows.csv private/classroom/model.json`. Read model.metrics.json for validation and test results. Coverage is the fraction of labeled windows receiving predictions. Accuracy counts abstentions as misses. Accuracy when scored excludes abstentions and is null at zero coverage. Missing windows remain in the evaluation denominator. The training script excludes them from fitting.
+
+Keep videos, annotations, outputs and derived features under private/. The consent field records an operator assertion. The tool cannot verify consent or labels. The automated checks use temporary fixtures, including a blank video, and provide no evidence of classroom accuracy.
+
 ## Legacy review and evaluation
 
 At [reference revision a27a0a1](https://github.com/ThummarDarshan/SSIP/tree/a27a0a1904f3baa1acd9c51ae28dcdab597e54af/classroom-engagement-ai), SFace and Face Landmarker matched the local Git blob hashes exactly. The old matcher uses a default threshold of 0.65. There is no classroom validation for transferring it. The old engagement engine includes default emotion scores when data is missing, so we excluded it.

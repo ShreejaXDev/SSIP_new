@@ -1,7 +1,7 @@
 from datetime import date, time, timedelta, timezone
 import uuid
 
-from app.models import (AcademicYear, AuditLog, Department, Division, Faculty,
+from app.models import (AcademicYear, AuditLog, Department, Division, Faculty, EngagementObservation,
                         FacultySubjectAssignment, HOD, LectureSession, LectureStatus,
                         Role, Semester, Student, Subject, TimetableEntry, User)
 from app.core.config import Settings
@@ -289,14 +289,27 @@ def test_faculty_live_lecture_attendance_and_report_workflow(client):
     corrected = api.put(f"/api/faculty/lectures/{session_id}/attendance/{student2_id}", headers=faculty_headers, json={"status": "present"})
     assert corrected.status_code == 200 and corrected.json()["total_present"] == 2, corrected.text
     assert api.post(f"/api/faculty/lectures/{session_id}/start-engagement", headers=faculty_headers).status_code == 200
+    observation_payload = {"observations": [
+        {"observed_at": (now_local() - timedelta(minutes=1)).isoformat(), "student_id": student1_id,
+         "score": 0.8, "category": "high", "confidence": 0.9, "quality": 0.85,
+         "indicators": {"head_orientation": "forward"}, "tracker_id": "track-1"},
+        {"observed_at": now_local().isoformat(), "student_id": student1_id,
+         "score": 0.7, "category": "high", "confidence": 0.88, "quality": 0.82,
+         "indicators": {"head_orientation": "forward"}, "tracker_id": "track-1"},
+    ]}
+    ingested = api.post(f"/api/faculty/lectures/{session_id}/vision-observations", headers=faculty_headers, json=observation_payload)
+    assert ingested.status_code == 200 and ingested.json()["accepted"] == 2, ingested.text
+    with factory() as db:
+        assert db.query(EngagementObservation).filter_by(lecture_session_id=uuid.UUID(session_id)).count() == 2
     ended = api.post(f"/api/faculty/lectures/{session_id}/end", headers=faculty_headers)
     assert ended.status_code == 200
     assert ended.json()["session"]["status"] == "report_generated"
-    assert ended.json()["report"]["average_classroom_engagement"] is None
-    assert ended.json()["report"]["engagement_distribution"]["insufficient_evidence"] == 2
+    assert ended.json()["report"]["average_classroom_engagement"] == 0.75
+    assert ended.json()["report"]["engagement_distribution"]["high"] == 1
+    assert ended.json()["report"]["engagement_distribution"]["insufficient_evidence"] == 1
     history = api.get("/api/faculty/history", headers=faculty_headers)
     assert history.status_code == 200 and len(history.json()) == 1
     detail = api.get(f"/api/faculty/lectures/{session_id}/students/{student1_id}/engagement", headers=faculty_headers)
     assert detail.status_code == 200
-    assert detail.json()["engagement_category"] == "insufficient_evidence"
-    assert detail.json()["observations"] == []
+    assert detail.json()["engagement_category"] == "high"
+    assert len(detail.json()["observations"]) == 2
