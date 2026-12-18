@@ -39,6 +39,8 @@ npm run dev
 
 The backend health endpoint is `GET /api/health`; interactive API documentation is at `/docs` while running locally.
 
+If the browser reports a CORS error, check `http://localhost:8000/api/health` first. The backend must be running on port 8000. Set `DATABASE_URL` in `backend/.env` to a valid current Neon URL before testing login. A placeholder URL causes the login database query to fail and can appear in the browser as a missing CORS header. Start the services from separate terminals with `uvicorn app.main:app --reload --port 8000` and `npm run dev`.
+
 ## Security notes
 
 Never commit secrets, raw student images, private datasets, or biometric information.
