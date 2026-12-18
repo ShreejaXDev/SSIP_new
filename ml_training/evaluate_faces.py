@@ -7,9 +7,9 @@ import cv2
 from faces import Faces, match
 
 
-def evaluate(path):
+def load_samples(path, splits):
     faces = Faces()
-    gallery, probes, seen = {}, [], set()
+    gallery, probes, seen = {}, {s: [] for s in splits}, set()
     with path.open(newline='', encoding='utf-8-sig') as source:
         for row in csv.DictReader(source):
             if row['consent'] != 'yes':
@@ -31,15 +31,24 @@ def evaluate(path):
                 if person in gallery or vector is None:
                     raise ValueError('Need one clear reference per enrolled person')
                 gallery[person] = vector
-            elif row['split'] == 'probe':
-                probes.append((person, vector))
+            elif row['split'] in probes:
+                probes[row['split']].append((person, vector))
             else:
                 raise ValueError('Invalid split')
-    if not gallery or not probes:
+    if not gallery or not all(probes.values()):
         raise ValueError('Need both reference and probe images')
+    return gallery, probes
+
+
+def evaluate(path):
+    gallery, splits = load_samples(path, ('probe',))
+    return metrics(gallery, splits['probe'])
+
+
+def metrics(gallery, probes, **settings):
     known = correct = false_accept = missed = rejected = wrong_id = 0
     for person, vector in probes:
-        result = match(vector, gallery) if vector is not None else None
+        result = match(vector, gallery, **settings) if vector is not None else None
         rejected += vector is None
         if person in gallery:
             known += 1
@@ -51,6 +60,7 @@ def evaluate(path):
             correct += result is None
     unknown = len(probes) - known
     return dict(known=known, unknown=unknown, unusable=rejected, wrong_id=wrong_id,
+                correct_id=known-missed-wrong_id, false_accepts=false_accept,
                 accuracy=correct/len(probes), false_positive=false_accept/unknown if unknown else None,
                 false_negative=missed/known if known else None)
 

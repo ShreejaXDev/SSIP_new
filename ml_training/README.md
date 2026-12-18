@@ -1,5 +1,15 @@
 # Phase 6 | Local vision experiments
 
+## Legacy review and evaluation
+
+At [reference revision a27a0a1](https://github.com/ThummarDarshan/SSIP/tree/a27a0a1904f3baa1acd9c51ae28dcdab597e54af/classroom-engagement-ai), SFace and Face Landmarker matched the local Git blob hashes exactly. The old matcher uses a default threshold of 0.65. There is no classroom validation for transferring it. The old engagement engine includes default emotion scores when data is missing, so we excluded it.
+
+Run `python reference_check.py PATH_TO_SAMPLE_CLASSROOM` on the old datasets/sample_classroom folder. YuNet detected 0 of 1 and 0 of 10 target regions at each cutoff (0.85, 0.70 and 0.50), with zero extra boxes. These are generated composites with a drawn fallback. No identity, tracking or engagement accuracy follows from these counts.
+
+For a separate calibration manifest use the face CSV below with enroll, validation and test splits. Use known and unknown people in each probe split. Keep probe identities disjoint across splits and use separate enrollment sessions. Run `python calibrate.py private/calibration.csv --max-fpr 0.01` with the project’s chosen false acceptance budget. The example budget is illustrative. The grid maximizes correct known matches subject to the observed budget and zero wrong known identities on validation. Inspect sample counts, unusable images and independent test errors before passing threshold and margin to Pipeline. No settings are automatically applied.
+
+For fully consented footage run `python tracking.py private/clip.mp4 private/boxes.csv --consented`. Annotate each zero-based frame with one row per visible person using frame,person,left,top,right,bottom in pixels and persistent pseudonyms. For an empty frame use a dash as person and leave coordinates blank. Scores use one-to-one matching at IoU ≥ 0.5. A switch counts a change from a person's last matched track, including after missed frames. Only aggregate counts, precision and recall are printed. The tracker runs without face matching.
+
 Run from ml_training on Windows with Python 3.12. Use the existing isolated environment or create it with python -m venv .venv. For the tested NVIDIA setup install the CUDA wheels before the remaining requirements. Omit the first install command for the default PyTorch build.
 
 ```powershell

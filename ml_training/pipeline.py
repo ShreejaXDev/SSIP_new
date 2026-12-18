@@ -44,7 +44,10 @@ class Attendance:
 
 
 class Pipeline:
-    def __init__(self, device='cpu', model=None, size=416):
+    def __init__(self, device='cpu', model=None, size=416, threshold=.55, margin=.08):
+        if not 0 < threshold <= 1 or not 0 < margin <= 1:
+            raise ValueError('Invalid recognition settings')
+        self.threshold, self.margin = threshold, margin
         self.device, self.model, self.size = device, model, size
         self.pose = YOLO(str(WEIGHTS/'yolo11n-pose.pt'))
         self.faces = Faces()
@@ -85,7 +88,7 @@ class Pipeline:
                 self.attendance.confirm(track, None, seconds)
                 continue
             i = links[j][0]
-            student = match(vectors[i], gallery) if vectors[i] is not None else None
+            student = match(vectors[i], gallery, self.threshold, self.margin) if vectors[i] is not None else None
             confirmed = self.attendance.confirm(track, student, seconds)
             if phase == 'attendance':
                 if confirmed and confirmed[1]:

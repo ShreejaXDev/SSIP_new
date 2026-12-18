@@ -4,6 +4,7 @@ opencv-contrib-python==4.11.0.86
 opencv-python==4.11.0.86
 numpy==1.26.4
 scikit-learn==1.6.1
+scipy>=1.11
 lap==0.5.12
 cryptography>=44
 pytest>=8
