@@ -60,6 +60,21 @@ def test_invalid_login_is_rejected(client):
     assert response.status_code == 401
 
 
+def test_admin_can_update_own_profile_and_change_password(client):
+    api, factory = client
+    with factory() as db:
+        db.add(User(email="admin-profile@example.com", password_hash=hash_password("starting-password"), full_name="Admin Profile", role=Role.ADMIN))
+        db.commit()
+    headers = auth(api, "admin-profile@example.com", "starting-password")
+    updated = api.patch("/api/auth/profile", headers=headers, json={"full_name": "Admin Updated", "profile_photo_url": "https://example.org/profile.png"})
+    assert updated.status_code == 200
+    assert updated.json()["full_name"] == "Admin Updated"
+    assert api.post("/api/auth/change-password", headers=headers, json={"current_password": "wrong", "new_password": "replacement-password"}).status_code == 400
+    assert api.post("/api/auth/change-password", headers=headers, json={"current_password": "starting-password", "new_password": "replacement-password"}).status_code == 204
+    assert api.post("/api/auth/login", json={"email": "admin-profile@example.com", "password": "starting-password"}).status_code == 401
+    assert api.post("/api/auth/login", json={"email": "admin-profile@example.com", "password": "replacement-password"}).status_code == 200
+
+
 def test_faculty_timetable_is_scoped_and_conflicts_are_rejected(client):
     api, factory = client
     with factory() as db:
@@ -124,3 +139,41 @@ def test_production_settings_reject_development_defaults():
         pass
     else:
         raise AssertionError("Production must reject SQLite and the local JWT key")
+
+
+def test_admin_registration_student_consent_and_dashboard(client):
+    api, factory = client
+    with factory() as db:
+        department = Department(code="CSE", name="Computer Science")
+        year = AcademicYear(label="2027-28", starts_on=date(2027, 6, 1), ends_on=date(2028, 5, 31), is_current=True)
+        semester = Semester(number=4, name="Semester 4")
+        admin = User(email="admin3@example.com", password_hash=hash_password("admin-password-3"), full_name="Admin Three", role=Role.ADMIN)
+        db.add_all([department, year, semester, admin])
+        db.flush()
+        division = Division(department_id=department.id, academic_year_id=year.id, semester_id=semester.id, name="B")
+        db.add(division)
+        db.commit()
+        department_id, division_id = str(department.id), str(division.id)
+    headers = auth(api, "admin3@example.com", "admin-password-3")
+    faculty = api.post("/api/admin/faculty", headers=headers, json={"full_name": "Faculty Two", "email": "f2@example.com", "password": "faculty-password-2", "employee_id": "F-2", "department_id": department_id, "qualification": "MTech", "degree": "MTech", "specialization": "AI", "institution": "Institute", "experience_years": 3})
+    assert faculty.status_code == 201, faculty.text
+    duplicate_faculty = api.post("/api/admin/faculty", headers=headers, json={"full_name": "Duplicate", "email": "f2@example.com", "password": "faculty-password-2", "employee_id": "F-3", "department_id": department_id})
+    assert duplicate_faculty.status_code == 409
+    hod = api.post("/api/admin/hods", headers=headers, json={"full_name": "HOD Two", "email": "h2@example.com", "password": "hod-password-2", "employee_id": "H-2", "department_id": department_id, "designation": "Professor"})
+    assert hod.status_code == 201, hod.text
+    student = api.post("/api/students", headers=headers, json={"full_name": "Student Two", "enrollment_number": "EN-02", "roll_number": "2", "division_id": division_id})
+    assert student.status_code == 201, student.text
+    duplicate_student = api.post("/api/students", headers=headers, json={"full_name": "Duplicate", "enrollment_number": "EN-02", "roll_number": "3", "division_id": division_id})
+    assert duplicate_student.status_code == 409
+    student_id = student.json()["id"]
+    assert student.json()["face_enrollment_status"] == "not_enrolled"
+    consent = api.post(f"/api/students/{student_id}/face-consent", headers=headers, json={"consent_given": True})
+    assert consent.status_code == 201
+    assert api.get("/api/students", headers=headers).json()[0]["face_enrollment_status"] == "consented_pending"
+    assert api.post(f"/api/students/{student_id}/face-consent", headers=headers, json={"consent_given": False}).status_code == 201
+    assert api.get(f"/api/students/{student_id}", headers=headers).json()["face_enrollment_status"] == "consent_declined"
+    dashboard = api.get("/api/admin/dashboard", headers=headers)
+    assert dashboard.status_code == 200
+    assert dashboard.json()["total_faculty"] == 1
+    assert dashboard.json()["total_hods"] == 1
+    assert dashboard.json()["total_students"] == 1

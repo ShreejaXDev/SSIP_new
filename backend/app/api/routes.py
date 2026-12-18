@@ -2,17 +2,19 @@ import uuid
 from datetime import time
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.dependencies import CurrentUser, Db, require_roles, scoped_department
 from app.models import (AcademicYear, AuditLog, Department, Division, Faculty,
-                        FacultySubjectAssignment, HOD, Role, Semester, Subject,
-                        TimetableEntry, User)
+                        FacultySubjectAssignment, HOD, Role, Semester, Student,
+                        StudentFaceConsent, StudentFaceEmbedding, Subject, TimetableEntry, User)
 from app.schemas import (AcademicYearCreate, AcademicYearOutput, DepartmentCreate, DepartmentOutput,
-                        DivisionCreate, DivisionOutput, FacultyAssignmentCreate, LoginInput,
-                        SemesterCreate, SemesterOutput, SubjectCreate, SubjectOutput,
-                        TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
+                        DivisionCreate, DivisionOutput, FacultyAssignmentCreate, FacultyAssignmentOutput, LoginInput,
+                        FaceConsentInput, FacultyRegister, FacultyUpdate, HODRegister, HODUpdate, SemesterCreate,
+                        SemesterOutput, StudentCreate, StudentOutput, StudentUpdate,
+                        SubjectCreate, SubjectOutput,
+                        PasswordChangeInput, ProfileUpdate, TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
                         UserUpdate)
 from app.security import create_access_token, hash_password, verify_password
 
@@ -22,6 +24,248 @@ router = APIRouter(prefix="/api")
 def audit(db: Session, actor: User, action: str, resource_type: str, resource_id: uuid.UUID | None):
     db.add(AuditLog(actor_user_id=actor.id, action=action, resource_type=resource_type,
                     resource_id=str(resource_id) if resource_id else None))
+
+
+def ensure_staff_credentials_available(db: Session, email: str, employee_id: str):
+    if db.query(User).filter(User.email == email.lower()).first():
+        raise HTTPException(409, "Email already registered")
+    if db.query(Faculty).filter(Faculty.employee_id == employee_id).first() or db.query(HOD).filter(HOD.employee_id == employee_id).first():
+        raise HTTPException(409, "Employee ID already registered")
+
+
+def faculty_payload(profile: Faculty):
+    return {"id": profile.id, "user_id": profile.user_id, "full_name": profile.user.full_name,
+            "email": profile.user.email, "is_active": profile.user.is_active,
+            "department_id": profile.department_id, "employee_id": profile.employee_id,
+            "qualification": profile.qualification, "degree": profile.degree,
+            "specialization": profile.specialization, "institution": profile.institution,
+            "experience_years": profile.experience_years, "profile_photo_url": profile.profile_photo_url,
+            "contact_number": profile.contact_number, "gender": profile.gender,
+            "date_of_birth": profile.date_of_birth, "address": profile.address}
+
+
+def hod_payload(profile: HOD):
+    return {"id": profile.id, "user_id": profile.user_id, "full_name": profile.user.full_name,
+            "email": profile.user.email, "is_active": profile.user.is_active,
+            "department_id": profile.department_id, "employee_id": profile.employee_id,
+            "qualification": profile.qualification, "specialization": profile.specialization,
+            "experience_years": profile.experience_years, "designation": profile.designation,
+            "profile_photo_url": profile.profile_photo_url, "contact_number": profile.contact_number,
+            "gender": profile.gender, "date_of_birth": profile.date_of_birth, "address": profile.address}
+
+
+def student_payload(student: Student, db: Session):
+    if student.face_embedding and student.face_embedding.active:
+        enrollment_status = "enrolled"
+    else:
+        latest = db.query(StudentFaceConsent).filter_by(student_id=student.id).order_by(StudentFaceConsent.recorded_at.desc()).first()
+        enrollment_status = "consented_pending" if latest and latest.consent_given else "consent_declined" if latest else "not_enrolled"
+    return {"id": student.id, "full_name": student.full_name, "enrollment_number": student.enrollment_number,
+            "roll_number": student.roll_number, "division_id": student.division_id, "email": student.email,
+            "contact_number": student.contact_number, "date_of_birth": student.date_of_birth,
+            "profile_photo_url": student.profile_photo_url, "is_active": student.is_active,
+            "face_enrollment_status": enrollment_status}
+
+
+def update_staff_profile(profile, body_data: dict, db: Session, actor: User):
+    user = profile.user
+    if body_data.get("email") is not None:
+        email = body_data["email"].lower()
+        if db.query(User).filter(User.email == email, User.id != user.id).first():
+            raise HTTPException(409, "Email already registered")
+        user.email = email
+    if body_data.get("full_name") is not None:
+        user.full_name = body_data["full_name"]
+    if body_data.get("password"):
+        user.password_hash = hash_password(body_data["password"])
+    if body_data.get("is_active") is not None:
+        user.is_active = body_data["is_active"]
+    if body_data.get("department_id"):
+        if not db.get(Department, body_data["department_id"]):
+            raise HTTPException(404, "Department not found")
+    if body_data.get("employee_id"):
+        other_faculty = db.query(Faculty).filter(Faculty.employee_id == body_data["employee_id"], Faculty.user_id != user.id).first()
+        other_hod = db.query(HOD).filter(HOD.employee_id == body_data["employee_id"], HOD.user_id != user.id).first()
+        if other_faculty or other_hod:
+            raise HTTPException(409, "Employee ID already registered")
+    excluded = {"email", "full_name", "password", "is_active"}
+    for key, value in body_data.items():
+        if key not in excluded:
+            setattr(profile, key, value)
+    audit(db, actor, "staff.profile_updated", profile.__tablename__, profile.id)
+    db.commit()
+    db.refresh(profile)
+    return faculty_payload(profile) if isinstance(profile, Faculty) else hod_payload(profile)
+
+
+@router.get("/admin/dashboard")
+def admin_dashboard(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    return {
+        "total_faculty": db.query(func.count(Faculty.id)).join(User).filter(User.is_active.is_(True)).scalar(),
+        "total_hods": db.query(func.count(HOD.id)).join(User).filter(User.is_active.is_(True)).scalar(),
+        "total_students": db.query(func.count(Student.id)).filter(Student.is_active.is_(True)).scalar(),
+        "total_departments": db.query(func.count(Department.id)).filter(Department.is_active.is_(True)).scalar(),
+        "total_divisions": db.query(func.count(Division.id)).scalar(),
+        "registered_classes": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.active.is_(True)).scalar(),
+    }
+
+
+@router.post("/admin/faculty", status_code=201)
+def register_faculty(body: FacultyRegister, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    if not db.get(Department, body.department_id):
+        raise HTTPException(404, "Department not found")
+    ensure_staff_credentials_available(db, body.email, body.employee_id)
+    user = User(email=body.email.lower(), password_hash=hash_password(body.password), full_name=body.full_name, role=Role.FACULTY)
+    db.add(user)
+    db.flush()
+    values = body.model_dump(exclude={"email", "password", "full_name"})
+    profile = Faculty(user_id=user.id, **values)
+    db.add(profile)
+    audit(db, admin, "faculty.registered", "faculty", profile.id)
+    db.commit()
+    db.refresh(profile)
+    return faculty_payload(profile)
+
+
+@router.get("/admin/faculty")
+def list_faculty(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    return [faculty_payload(row) for row in db.query(Faculty).join(User).order_by(User.full_name).all()]
+
+
+@router.get("/admin/faculty/{faculty_id}")
+def get_faculty(faculty_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    profile = db.get(Faculty, faculty_id)
+    if not profile:
+        raise HTTPException(404, "Faculty not found")
+    return faculty_payload(profile)
+
+
+@router.patch("/admin/faculty/{faculty_id}")
+def update_faculty(faculty_id: uuid.UUID, body: FacultyUpdate, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    profile = db.get(Faculty, faculty_id)
+    if not profile:
+        raise HTTPException(404, "Faculty not found")
+    return update_staff_profile(profile, body.model_dump(exclude_unset=True), db, admin)
+
+
+@router.post("/admin/hods", status_code=201)
+def register_hod(body: HODRegister, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    if not db.get(Department, body.department_id):
+        raise HTTPException(404, "Department not found")
+    ensure_staff_credentials_available(db, body.email, body.employee_id)
+    user = User(email=body.email.lower(), password_hash=hash_password(body.password), full_name=body.full_name, role=Role.HOD)
+    db.add(user)
+    db.flush()
+    values = body.model_dump(exclude={"email", "password", "full_name"})
+    profile = HOD(user_id=user.id, **values)
+    db.add(profile)
+    audit(db, admin, "hod.registered", "hod", profile.id)
+    db.commit()
+    db.refresh(profile)
+    return hod_payload(profile)
+
+
+@router.get("/admin/hods")
+def list_hods(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    return [hod_payload(row) for row in db.query(HOD).join(User).order_by(User.full_name).all()]
+
+
+@router.get("/admin/hods/{hod_id}")
+def get_hod(hod_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    profile = db.get(HOD, hod_id)
+    if not profile:
+        raise HTTPException(404, "HOD not found")
+    return hod_payload(profile)
+
+
+@router.patch("/admin/hods/{hod_id}")
+def update_hod(hod_id: uuid.UUID, body: HODUpdate, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    profile = db.get(HOD, hod_id)
+    if not profile:
+        raise HTTPException(404, "HOD not found")
+    return update_staff_profile(profile, body.model_dump(exclude_unset=True), db, admin)
+
+
+@router.post("/students", response_model=StudentOutput, status_code=201)
+def register_student(body: StudentCreate, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    if not db.get(Division, body.division_id):
+        raise HTTPException(404, "Division not found")
+    if db.query(Student.id).filter(Student.enrollment_number == body.enrollment_number).first():
+        raise HTTPException(409, "Enrollment number already registered")
+    if body.email and db.query(Student.id).filter(Student.email == body.email.lower()).first():
+        raise HTTPException(409, "Student email already registered")
+    if db.query(Student.id).filter(Student.division_id == body.division_id, Student.roll_number == body.roll_number).first():
+        raise HTTPException(409, "Roll number already used in this division")
+    values = body.model_dump()
+    if values.get("email"):
+        values["email"] = values["email"].lower()
+    student = Student(**values)
+    db.add(student)
+    db.flush()
+    audit(db, admin, "student.registered", "student", student.id)
+    db.commit()
+    db.refresh(student)
+    return student_payload(student, db)
+
+
+@router.get("/students", response_model=list[StudentOutput])
+def list_students(db: Db, admin: User = Depends(require_roles(Role.ADMIN)), division_id: uuid.UUID | None = None, academic_year_id: uuid.UUID | None = None, semester_id: uuid.UUID | None = None):
+    query = db.query(Student).join(Division)
+    if division_id:
+        query = query.filter(Student.division_id == division_id)
+    if academic_year_id:
+        query = query.filter(Division.academic_year_id == academic_year_id)
+    if semester_id:
+        query = query.filter(Division.semester_id == semester_id)
+    return [student_payload(row, db) for row in query.order_by(Student.full_name).all()]
+
+
+@router.get("/students/{student_id}", response_model=StudentOutput)
+def get_student(student_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    return student_payload(student, db)
+
+
+@router.patch("/students/{student_id}", response_model=StudentOutput)
+def update_student(student_id: uuid.UUID, body: StudentUpdate, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    updates = body.model_dump(exclude_unset=True)
+    if updates.get("division_id") and not db.get(Division, updates["division_id"]):
+        raise HTTPException(404, "Division not found")
+    enrollment_number = updates.get("enrollment_number", student.enrollment_number)
+    if db.query(Student.id).filter(Student.enrollment_number == enrollment_number, Student.id != student.id).first():
+        raise HTTPException(409, "Enrollment number already registered")
+    email = updates.get("email", student.email)
+    if email and db.query(Student.id).filter(Student.email == email.lower(), Student.id != student.id).first():
+        raise HTTPException(409, "Student email already registered")
+    target_division_id = updates.get("division_id", student.division_id)
+    roll_number = updates.get("roll_number", student.roll_number)
+    if db.query(Student.id).filter(Student.division_id == target_division_id, Student.roll_number == roll_number, Student.id != student.id).first():
+        raise HTTPException(409, "Roll number already used in this division")
+    for key, value in updates.items():
+        setattr(student, key, value.lower() if key == "email" and value else value)
+    audit(db, admin, "student.updated", "student", student.id)
+    db.commit()
+    db.refresh(student)
+    return student_payload(student, db)
+
+
+@router.post("/students/{student_id}/face-consent", status_code=201)
+def record_face_consent(student_id: uuid.UUID, body: FaceConsentInput, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    record = StudentFaceConsent(student_id=student.id, recorded_by_user_id=admin.id, consent_given=body.consent_given)
+    db.add(record)
+    if not body.consent_given and student.face_embedding:
+        student.face_embedding.active = False
+    audit(db, admin, "student.face_consent.recorded", "student", student.id)
+    db.commit()
+    return {"student_id": str(student.id), "consent_given": body.consent_given, "enrollment_status": "pending_model_enrollment" if body.consent_given else "consent_declined"}
 
 
 @router.post("/auth/login", response_model=TokenOutput)
@@ -35,6 +279,33 @@ def login(body: LoginInput, db: Db):
 @router.get("/auth/me", response_model=UserOutput)
 def me(user: CurrentUser):
     return user
+
+
+@router.patch("/auth/profile", response_model=UserOutput)
+def update_own_profile(body: ProfileUpdate, db: Db, user: CurrentUser):
+    data = body.model_dump(exclude_unset=True)
+    if data.get("email"):
+        email = data["email"].lower()
+        if db.query(User).filter(User.email == email, User.id != user.id).first():
+            raise HTTPException(409, "Email already registered")
+        user.email = email
+    if "full_name" in data:
+        user.full_name = data["full_name"]
+    if "profile_photo_url" in data:
+        user.profile_photo_url = data["profile_photo_url"]
+    audit(db, user, "account.profile_updated", "user", user.id)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.post("/auth/change-password", status_code=204)
+def change_password(body: PasswordChangeInput, db: Db, user: CurrentUser):
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(400, "Current password is incorrect")
+    user.password_hash = hash_password(body.new_password)
+    audit(db, user, "account.password_changed", "user", user.id)
+    db.commit()
 
 
 @router.post("/users", response_model=UserOutput, status_code=201)
@@ -247,6 +518,16 @@ def assign_faculty(body: FacultyAssignmentCreate, db: Db, user: User = Depends(r
     audit(db, user, "faculty_assignment.created", "faculty_subject_assignment", assignment.id)
     db.commit()
     return {"id": str(assignment.id)}
+
+
+@router.get("/faculty-assignments", response_model=list[FacultyAssignmentOutput])
+def list_faculty_assignments(db: Db, admin: User = Depends(require_roles(Role.ADMIN)), faculty_id: uuid.UUID | None = None, division_id: uuid.UUID | None = None):
+    query = db.query(FacultySubjectAssignment)
+    if faculty_id:
+        query = query.filter(FacultySubjectAssignment.faculty_id == faculty_id)
+    if division_id:
+        query = query.filter(FacultySubjectAssignment.division_id == division_id)
+    return query.all()
 
 
 @router.post("/timetable", response_model=TimetableOutput, status_code=201)

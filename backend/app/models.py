@@ -43,6 +43,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[Role] = mapped_column(Enum(Role, name="user_role"), index=True)
     full_name: Mapped[str] = mapped_column(String(160))
+    profile_photo_url: Mapped[str | None] = mapped_column(String(500))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     faculty: Mapped["Faculty | None"] = relationship(back_populates="user", uselist=False)
@@ -100,6 +101,13 @@ class Faculty(Base):
     qualification: Mapped[str | None] = mapped_column(String(120))
     specialization: Mapped[str | None] = mapped_column(String(120))
     experience_years: Mapped[int | None] = mapped_column(Integer)
+    degree: Mapped[str | None] = mapped_column(String(120))
+    institution: Mapped[str | None] = mapped_column(String(160))
+    profile_photo_url: Mapped[str | None] = mapped_column(String(500))
+    contact_number: Mapped[str | None] = mapped_column(String(40))
+    gender: Mapped[str | None] = mapped_column(String(40))
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
+    address: Mapped[str | None] = mapped_column(Text)
     user: Mapped[User] = relationship(back_populates="faculty")
     department: Mapped[Department] = relationship(back_populates="faculty")
     subjects: Mapped[list["FacultySubjectAssignment"]] = relationship(back_populates="faculty")
@@ -112,6 +120,14 @@ class HOD(Base):
     department_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("departments.id", ondelete="RESTRICT"), index=True)
     employee_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     designation: Mapped[str | None] = mapped_column(String(120))
+    qualification: Mapped[str | None] = mapped_column(String(120))
+    specialization: Mapped[str | None] = mapped_column(String(120))
+    experience_years: Mapped[int | None] = mapped_column(Integer)
+    profile_photo_url: Mapped[str | None] = mapped_column(String(500))
+    contact_number: Mapped[str | None] = mapped_column(String(40))
+    gender: Mapped[str | None] = mapped_column(String(40))
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
+    address: Mapped[str | None] = mapped_column(Text)
     user: Mapped[User] = relationship(back_populates="hod")
     department: Mapped[Department] = relationship(back_populates="hods")
 
@@ -124,6 +140,9 @@ class Student(Base):
     enrollment_number: Mapped[str] = mapped_column(String(60), unique=True, index=True)
     roll_number: Mapped[str] = mapped_column(String(30))
     email: Mapped[str | None] = mapped_column(String(320), unique=True)
+    profile_photo_url: Mapped[str | None] = mapped_column(String(500))
+    contact_number: Mapped[str | None] = mapped_column(String(40))
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     division: Mapped[Division] = relationship(back_populates="students")
     face_embedding: Mapped["StudentFaceEmbedding | None"] = relationship(back_populates="student", uselist=False, cascade="all, delete-orphan")
@@ -139,6 +158,15 @@ class StudentFaceEmbedding(Base):
     consent_recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     student: Mapped[Student] = relationship(back_populates="face_embedding")
+
+
+class StudentFaceConsent(Base):
+    __tablename__ = "student_face_consents"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), index=True)
+    recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    consent_given: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class AuditLog(Base):

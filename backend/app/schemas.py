@@ -15,6 +15,17 @@ class LoginInput(BaseModel):
     password: str = Field(min_length=1, max_length=256)
 
 
+class PasswordChangeInput(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=160)
+    email: EmailStr | None = None
+    profile_photo_url: str | None = Field(default=None, max_length=500)
+
+
 class TokenOutput(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -38,12 +49,126 @@ class UserUpdate(BaseModel):
     employee_id: str | None = Field(default=None, max_length=40)
 
 
+class FacultyRegister(BaseModel):
+    full_name: str = Field(min_length=1, max_length=160)
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=128)
+    employee_id: str = Field(min_length=1, max_length=40)
+    department_id: uuid.UUID
+    contact_number: str | None = Field(default=None, max_length=40)
+    gender: str | None = Field(default=None, max_length=40)
+    date_of_birth: date | None = None
+    address: str | None = Field(default=None, max_length=2000)
+    profile_photo_url: str | None = Field(default=None, max_length=500)
+    qualification: str | None = Field(default=None, max_length=120)
+    degree: str | None = Field(default=None, max_length=120)
+    specialization: str | None = Field(default=None, max_length=120)
+    institution: str | None = Field(default=None, max_length=160)
+    experience_years: int | None = Field(default=None, ge=0, le=80)
+
+
+class HODRegister(BaseModel):
+    full_name: str = Field(min_length=1, max_length=160)
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=128)
+    employee_id: str = Field(min_length=1, max_length=40)
+    department_id: uuid.UUID
+    contact_number: str | None = Field(default=None, max_length=40)
+    gender: str | None = Field(default=None, max_length=40)
+    date_of_birth: date | None = None
+    address: str | None = Field(default=None, max_length=2000)
+    profile_photo_url: str | None = Field(default=None, max_length=500)
+    qualification: str | None = Field(default=None, max_length=120)
+    specialization: str | None = Field(default=None, max_length=120)
+    experience_years: int | None = Field(default=None, ge=0, le=80)
+    designation: str | None = Field(default=None, max_length=120)
+
+
+class FacultyUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=160)
+    email: EmailStr | None = None
+    password: str | None = Field(default=None, min_length=12, max_length=128)
+    is_active: bool | None = None
+    employee_id: str | None = Field(default=None, max_length=40)
+    department_id: uuid.UUID | None = None
+    qualification: str | None = Field(default=None, max_length=120)
+    degree: str | None = Field(default=None, max_length=120)
+    specialization: str | None = Field(default=None, max_length=120)
+    institution: str | None = Field(default=None, max_length=160)
+    experience_years: int | None = Field(default=None, ge=0, le=80)
+    profile_photo_url: str | None = Field(default=None, max_length=500)
+    contact_number: str | None = Field(default=None, max_length=40)
+    gender: str | None = Field(default=None, max_length=40)
+    date_of_birth: date | None = None
+    address: str | None = Field(default=None, max_length=2000)
+
+
+class HODUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=160)
+    email: EmailStr | None = None
+    password: str | None = Field(default=None, min_length=12, max_length=128)
+    is_active: bool | None = None
+    employee_id: str | None = Field(default=None, max_length=40)
+    department_id: uuid.UUID | None = None
+    qualification: str | None = Field(default=None, max_length=120)
+    specialization: str | None = Field(default=None, max_length=120)
+    experience_years: int | None = Field(default=None, ge=0, le=80)
+    designation: str | None = Field(default=None, max_length=120)
+    profile_photo_url: str | None = Field(default=None, max_length=500)
+    contact_number: str | None = Field(default=None, max_length=40)
+    gender: str | None = Field(default=None, max_length=40)
+    date_of_birth: date | None = None
+    address: str | None = Field(default=None, max_length=2000)
+
+
+class StudentCreate(BaseModel):
+    full_name: str = Field(min_length=1, max_length=160)
+    enrollment_number: str = Field(min_length=1, max_length=60)
+    roll_number: str = Field(min_length=1, max_length=30)
+    division_id: uuid.UUID
+    email: EmailStr | None = None
+    contact_number: str | None = Field(default=None, max_length=40)
+    date_of_birth: date | None = None
+    profile_photo_url: str | None = Field(default=None, max_length=500)
+
+
+class StudentUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=160)
+    enrollment_number: str | None = Field(default=None, min_length=1, max_length=60)
+    roll_number: str | None = Field(default=None, min_length=1, max_length=30)
+    division_id: uuid.UUID | None = None
+    email: EmailStr | None = None
+    contact_number: str | None = Field(default=None, max_length=40)
+    date_of_birth: date | None = None
+    profile_photo_url: str | None = Field(default=None, max_length=500)
+    is_active: bool | None = None
+
+
+class StudentOutput(ORMModel):
+    id: uuid.UUID
+    full_name: str
+    enrollment_number: str
+    roll_number: str
+    division_id: uuid.UUID
+    email: EmailStr | None
+    contact_number: str | None
+    date_of_birth: date | None
+    profile_photo_url: str | None
+    is_active: bool
+    face_enrollment_status: str = "not_enrolled"
+
+
+class FaceConsentInput(BaseModel):
+    consent_given: bool
+
+
 class UserOutput(ORMModel):
     id: uuid.UUID
     email: EmailStr
     full_name: str
     role: Role
     is_active: bool
+    profile_photo_url: str | None = None
 
 
 class DepartmentCreate(BaseModel):
@@ -123,6 +248,14 @@ class TimetableCreate(BaseModel):
 
 
 class FacultyAssignmentCreate(BaseModel):
+    faculty_id: uuid.UUID
+    subject_id: uuid.UUID
+    division_id: uuid.UUID
+    academic_year_id: uuid.UUID
+
+
+class FacultyAssignmentOutput(ORMModel):
+    id: uuid.UUID
     faculty_id: uuid.UUID
     subject_id: uuid.UUID
     division_id: uuid.UUID
