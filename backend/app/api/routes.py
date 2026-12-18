@@ -1,5 +1,5 @@
 import uuid
-from datetime import time
+from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, or_
@@ -7,16 +7,23 @@ from sqlalchemy.orm import Session
 
 from app.dependencies import CurrentUser, Db, require_roles, scoped_department
 from app.models import (AcademicYear, AuditLog, Department, Division, Faculty,
-                        FacultySubjectAssignment, HOD, Role, Semester, Student,
+                        AttendanceRecord, FacultySubjectAssignment, HOD, LectureReport,
+                        LectureSession, LectureStatus, Role, Semester, Student,
                         StudentFaceConsent, StudentFaceEmbedding, Subject, TimetableEntry, User)
-from app.schemas import (AcademicYearCreate, AcademicYearOutput, DepartmentCreate, DepartmentOutput,
+from app.schemas import (AcademicYearCreate, AcademicYearOutput, AttendanceCorrection, DepartmentCreate, DepartmentOutput,
                         DivisionCreate, DivisionOutput, FacultyAssignmentCreate, FacultyAssignmentOutput, LoginInput,
                         FaceConsentInput, FacultyRegister, FacultyUpdate, HODRegister, HODUpdate, SemesterCreate,
                         SemesterOutput, StudentCreate, StudentOutput, StudentUpdate,
                         SubjectCreate, SubjectOutput,
-                        PasswordChangeInput, ProfileUpdate, TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
+                        LectureStartInput, PasswordChangeInput, ProfileUpdate, TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
                         UserUpdate)
 from app.security import create_access_token, hash_password, verify_password
+from app.services.lecture_workflow import (CLASSROOM_TZ, attendance_counts, attendance_report,
+                                           create_final_report, faculty_profile,
+                                           faculty_timetable, finalize_attendance,
+                                           owned_session, report_payload, session_payload,
+                                           set_attendance, start_lecture,
+                                           student_engagement_payload)
 
 router = APIRouter(prefix="/api")
 
@@ -618,3 +625,162 @@ def list_timetable(db: Db, user: CurrentUser, division_id: uuid.UUID | None = No
     if day_of_week is not None:
         query = query.filter(TimetableEntry.day_of_week == day_of_week)
     return query.order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
+
+
+@router.get("/faculty/timetable")
+def get_faculty_timetable(db: Db, user: CurrentUser):
+    return faculty_timetable(db, user)
+
+
+@router.get("/faculty/timetable/{entry_id}/session")
+def get_timetable_session(entry_id: uuid.UUID, scheduled_date: date, db: Db, user: CurrentUser):
+    faculty = faculty_profile(db, user)
+    entry = db.get(TimetableEntry, entry_id)
+    if not entry or entry.faculty_id != faculty.id:
+        raise HTTPException(404, "Assigned timetable entry not found")
+    scheduled_at = datetime.combine(scheduled_date, entry.starts_at, tzinfo=CLASSROOM_TZ)
+    session = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=scheduled_at).first()
+    if not session:
+        raise HTTPException(404, "No lecture session exists for this timetable date")
+    return {"session": session_payload(db, session), "attendance": attendance_report(db, session)}
+
+
+@router.post("/faculty/lectures", status_code=201)
+def begin_faculty_lecture(body: LectureStartInput, db: Db, user: CurrentUser):
+    session = start_lecture(db, user, body.timetable_entry_id, body.scheduled_date, body.topic)
+    audit(db, user, "lecture.started", "lecture_session", session.id)
+    db.commit()
+    db.refresh(session)
+    return session_payload(db, session)
+
+
+@router.get("/faculty/lectures/{session_id}")
+def get_faculty_lecture(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    return {"session": session_payload(db, session), "attendance": attendance_report(db, session)}
+
+
+@router.put("/faculty/lectures/{session_id}/attendance/{student_id}")
+def correct_lecture_attendance(session_id: uuid.UUID, student_id: uuid.UUID, body: AttendanceCorrection, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    set_attendance(db, user, session, student_id, body.status)
+    audit(db, user, "attendance.manually_corrected", "attendance_record", student_id)
+    if db.query(LectureReport).filter_by(lecture_session_id=session.id).first():
+        create_final_report(db, session)
+    db.commit()
+    return attendance_report(db, session)
+
+
+@router.post("/faculty/lectures/{session_id}/finalize-attendance")
+def finalize_lecture_attendance(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    total, present, absent = finalize_attendance(db, session)
+    audit(db, user, "attendance.finalized", "lecture_session", session.id)
+    db.commit()
+    return {**attendance_report(db, session), "total_enrolled": total, "total_present": present, "total_absent": absent}
+
+
+@router.post("/faculty/lectures/{session_id}/start-engagement")
+def start_lecture_engagement(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    if session.status != LectureStatus.ATTENDANCE_FINALIZED:
+        raise HTTPException(409, "Finalize attendance before engagement monitoring")
+    session.status = LectureStatus.ENGAGEMENT_MONITORING
+    audit(db, user, "engagement.monitoring_started", "lecture_session", session.id)
+    db.commit()
+    return session_payload(db, session)
+
+
+@router.post("/faculty/lectures/{session_id}/end")
+def end_faculty_lecture(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    if session.status in (LectureStatus.ATTENDANCE_COLLECTION, LectureStatus.ATTENDANCE_FINALIZED):
+        previous_status = session.status
+        session.status = LectureStatus.INTERRUPTED
+        session.ended_at = datetime.now(timezone.utc)
+        action = "lecture.interrupted_during_attendance" if previous_status == LectureStatus.ATTENDANCE_COLLECTION else "lecture.interrupted_before_engagement"
+        audit(db, user, action, "lecture_session", session.id)
+        db.commit()
+        message = "Lecture ended before attendance could be finalized; no absences were inferred." if previous_status == LectureStatus.ATTENDANCE_COLLECTION else "Lecture ended before engagement monitoring started; no engagement values were created."
+        return {"session": session_payload(db, session), "report": None, "message": message}
+    if session.status != LectureStatus.ENGAGEMENT_MONITORING:
+        raise HTTPException(409, "Lecture cannot be ended from its current state")
+    session.status = LectureStatus.COMPLETED
+    session.ended_at = datetime.now(timezone.utc)
+    create_final_report(db, session)
+    session.status = LectureStatus.REPORT_GENERATED
+    audit(db, user, "lecture.report_generated", "lecture_session", session.id)
+    db.commit()
+    db.refresh(session)
+    return {"session": session_payload(db, session), "report": report_payload(db, session)}
+
+
+@router.get("/faculty/lectures/{session_id}/attendance-report")
+def get_attendance_report(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    if session.status == LectureStatus.ATTENDANCE_COLLECTION:
+        raise HTTPException(409, "Attendance report is generated after the collection phase ends")
+    return attendance_report(db, session)
+
+
+@router.get("/faculty/lectures/{session_id}/report")
+def get_lecture_report(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    return report_payload(db, session)
+
+
+@router.get("/faculty/lectures/{session_id}/students/{student_id}/engagement")
+def get_student_lecture_engagement(session_id: uuid.UUID, student_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    return student_engagement_payload(db, session, student_id)
+
+
+@router.get("/faculty/history")
+def faculty_lecture_history(db: Db, user: CurrentUser, subject_id: uuid.UUID | None = None,
+                            division_id: uuid.UUID | None = None, academic_year_id: uuid.UUID | None = None,
+                            date_from: date | None = None, date_to: date | None = None):
+    faculty = faculty_profile(db, user)
+    query = db.query(LectureSession).join(Division, Division.id == LectureSession.division_id).filter(
+        LectureSession.faculty_id == faculty.id,
+        LectureSession.status.in_([LectureStatus.REPORT_GENERATED, LectureStatus.COMPLETED, LectureStatus.INTERRUPTED]))
+    if subject_id:
+        query = query.filter(LectureSession.subject_id == subject_id)
+    if division_id:
+        query = query.filter(LectureSession.division_id == division_id)
+    if academic_year_id:
+        query = query.filter(Division.academic_year_id == academic_year_id)
+    if date_from:
+        query = query.filter(LectureSession.scheduled_at >= datetime.combine(date_from, time.min, tzinfo=CLASSROOM_TZ))
+    if date_to:
+        query = query.filter(LectureSession.scheduled_at < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=CLASSROOM_TZ))
+    result = []
+    for session in query.order_by(LectureSession.scheduled_at.desc()).all():
+        subject = db.get(Subject, session.subject_id)
+        division = db.get(Division, session.division_id)
+        report = db.query(LectureReport).filter_by(lecture_session_id=session.id).first()
+        total, present, absent = attendance_counts(db, session)
+        duration = (session.ended_at - session.started_at).total_seconds() / 60 if session.ended_at and session.started_at else None
+        result.append({"id": session.id, "lecture_date": session.scheduled_at,
+                       "subject_id": session.subject_id, "subject": subject.name if subject else "",
+                       "division_id": session.division_id, "division": division.name if division else "",
+                       "academic_year_id": division.academic_year_id if division else None,
+                       "topic": session.topic, "duration_minutes": round(duration, 1) if duration is not None else None,
+                       "total_students": total, "present_students": present, "absent_students": absent,
+                       "attendance_percentage": report.attendance_percentage if report else None,
+                       "average_engagement": report.average_engagement if report else None,
+                       "status": session.status.value})
+    return result
+
+
+@router.get("/faculty/reports")
+def faculty_reports(db: Db, user: CurrentUser, subject_id: uuid.UUID | None = None,
+                   division_id: uuid.UUID | None = None):
+    faculty = faculty_profile(db, user)
+    query = db.query(LectureSession).join(LectureReport, LectureReport.lecture_session_id == LectureSession.id).filter(
+        LectureSession.faculty_id == faculty.id,
+        LectureSession.status == LectureStatus.REPORT_GENERATED)
+    if subject_id:
+        query = query.filter(LectureSession.subject_id == subject_id)
+    if division_id:
+        query = query.filter(LectureSession.division_id == division_id)
+    return [report_payload(db, session) for session in query.order_by(LectureSession.scheduled_at.desc()).all()]

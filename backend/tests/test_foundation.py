@@ -1,10 +1,13 @@
-from datetime import date
+from datetime import date, time, timedelta, timezone
+import uuid
 
 from app.models import (AcademicYear, AuditLog, Department, Division, Faculty,
-                        FacultySubjectAssignment, HOD, Role, Semester, Subject, User)
+                        FacultySubjectAssignment, HOD, LectureSession, LectureStatus,
+                        Role, Semester, Student, Subject, TimetableEntry, User)
 from app.core.config import Settings
 from pydantic import ValidationError
 from app.security import hash_password
+from app.services.lecture_workflow import now_local
 
 
 def auth(client, email, password):
@@ -177,3 +180,69 @@ def test_admin_registration_student_consent_and_dashboard(client):
     assert dashboard.json()["total_faculty"] == 1
     assert dashboard.json()["total_hods"] == 1
     assert dashboard.json()["total_students"] == 1
+
+
+def test_faculty_live_lecture_attendance_and_report_workflow(client):
+    api, factory = client
+    today = now_local().date()
+    with factory() as db:
+        department = Department(code="CSE", name="Computer Science")
+        year = AcademicYear(label="2028-29", starts_on=date(2028, 6, 1), ends_on=date(2029, 5, 31), is_current=True)
+        semester = Semester(number=8, name="Semester 8")
+        user = User(email="lecturer@example.com", password_hash=hash_password("lecturer-password"), full_name="Lecturer One", role=Role.FACULTY)
+        other_user = User(email="other-lecturer@example.com", password_hash=hash_password("other-lecturer-password"), full_name="Lecturer Two", role=Role.FACULTY)
+        db.add_all([department, year, semester, user, other_user])
+        db.flush()
+        division = Division(department_id=department.id, academic_year_id=year.id, semester_id=semester.id, name="A")
+        other_division = Division(department_id=department.id, academic_year_id=year.id, semester_id=semester.id, name="B")
+        faculty = Faculty(user_id=user.id, department_id=department.id, employee_id="FC-1")
+        other_faculty = Faculty(user_id=other_user.id, department_id=department.id, employee_id="FC-2")
+        subject = Subject(department_id=department.id, code="CS801", name="Systems")
+        db.add_all([division, other_division, faculty, other_faculty, subject])
+        db.flush()
+        student1 = Student(division_id=division.id, full_name="Student One", enrollment_number="E-801", roll_number="1")
+        student2 = Student(division_id=division.id, full_name="Student Two", enrollment_number="E-802", roll_number="2")
+        other_student = Student(division_id=other_division.id, full_name="Student Other", enrollment_number="E-803", roll_number="1")
+        db.add_all([student1, student2, other_student])
+        db.add(FacultySubjectAssignment(faculty_id=faculty.id, subject_id=subject.id, division_id=division.id, academic_year_id=year.id))
+        db.flush()
+        entry = TimetableEntry(faculty_id=faculty.id, subject_id=subject.id, division_id=division.id, academic_year_id=year.id, day_of_week=today.weekday(), starts_at=time(0, 0), ends_at=time(23, 59), active=True)
+        db.add(entry)
+        db.commit()
+        entry_id, student1_id, student2_id, outside_student_id = map(str, (entry.id, student1.id, student2.id, other_student.id))
+
+    faculty_headers = auth(api, "lecturer@example.com", "lecturer-password")
+    other_headers = auth(api, "other-lecturer@example.com", "other-lecturer-password")
+    timetable = api.get("/api/faculty/timetable", headers=faculty_headers)
+    assert timetable.status_code == 200 and timetable.json()[0]["subject_name"] == "Systems"
+    started = api.post("/api/faculty/lectures", headers=faculty_headers, json={"timetable_entry_id": entry_id, "scheduled_date": today.isoformat(), "topic": "Networking"})
+    assert started.status_code == 201, started.text
+    session_id = started.json()["id"]
+    active = api.get(f"/api/faculty/lectures/{session_id}", headers=faculty_headers).json()
+    assert active["session"]["status"] == "attendance_collection"
+    assert len(active["attendance"]["students"]) == 2
+    assert api.get(f"/api/faculty/lectures/{session_id}", headers=other_headers).status_code == 404
+    assert api.put(f"/api/faculty/lectures/{session_id}/attendance/{outside_student_id}", headers=faculty_headers, json={"status": "present"}).status_code == 404
+    assert api.put(f"/api/faculty/lectures/{session_id}/attendance/{student1_id}", headers=faculty_headers, json={"status": "present"}).status_code == 200
+    assert api.post(f"/api/faculty/lectures/{session_id}/finalize-attendance", headers=faculty_headers).status_code == 409
+    with factory() as db:
+        session = db.get(LectureSession, uuid.UUID(session_id))
+        session.started_at = now_local().astimezone(timezone.utc) - timedelta(minutes=6)
+        db.commit()
+    finalized = api.post(f"/api/faculty/lectures/{session_id}/finalize-attendance", headers=faculty_headers)
+    assert finalized.status_code == 200, finalized.text
+    assert (finalized.json()["total_enrolled"], finalized.json()["total_present"], finalized.json()["total_absent"]) == (2, 1, 1)
+    corrected = api.put(f"/api/faculty/lectures/{session_id}/attendance/{student2_id}", headers=faculty_headers, json={"status": "present"})
+    assert corrected.status_code == 200 and corrected.json()["total_present"] == 2, corrected.text
+    assert api.post(f"/api/faculty/lectures/{session_id}/start-engagement", headers=faculty_headers).status_code == 200
+    ended = api.post(f"/api/faculty/lectures/{session_id}/end", headers=faculty_headers)
+    assert ended.status_code == 200
+    assert ended.json()["session"]["status"] == "report_generated"
+    assert ended.json()["report"]["average_classroom_engagement"] is None
+    assert ended.json()["report"]["engagement_distribution"]["insufficient_evidence"] == 2
+    history = api.get("/api/faculty/history", headers=faculty_headers)
+    assert history.status_code == 200 and len(history.json()) == 1
+    detail = api.get(f"/api/faculty/lectures/{session_id}/students/{student1_id}/engagement", headers=faculty_headers)
+    assert detail.status_code == 200
+    assert detail.json()["engagement_category"] == "insufficient_evidence"
+    assert detail.json()["observations"] == []

@@ -28,7 +28,7 @@ export default function ProfilePage() {
   }
 
   return <>
-    <PageTitle title="Profile" detail="Update your Admin account details and password." />
+    <PageTitle title="Profile" detail="Update your account details and password." />
     {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}{notice && <div className="mb-4"><Notice tone="success">{notice}</Notice></div>}
     <div className="grid max-w-4xl items-start gap-5 md:grid-cols-2">
       <Card><h2 className="mb-4 font-semibold">Account details</h2><form onSubmit={saveProfile} className="space-y-4"><Field label="Full name" name="full_name" required defaultValue={user?.full_name ?? ''} /><Field label="Email" name="email" type="email" required defaultValue={user?.email ?? ''} /><Field label="Profile photo URL" name="profile_photo_url" type="url" defaultValue={user?.profile_photo_url ?? ''} /><button className={primaryButton} disabled={busy}>Save profile</button></form></Card>

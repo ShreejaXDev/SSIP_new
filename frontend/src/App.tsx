@@ -7,6 +7,14 @@ import LoginPage from './pages/LoginPage'
 import ProfilePage from './pages/ProfilePage'
 import StaffPage from './pages/StaffPage'
 import StudentsPage from './pages/StudentsPage'
+import FacultyLayout from './layouts/FacultyLayout'
+import FacultyLoginPage from './pages/FacultyLoginPage'
+import FacultyDashboardPage from './pages/FacultyDashboardPage'
+import ClassroomPage from './pages/ClassroomPage'
+import ReportsPage from './pages/ReportsPage'
+import StudentReportPage from './pages/StudentReportPage'
+import HistoryPage from './pages/HistoryPage'
+import LectureReportPage from './pages/LectureReportPage'
 
 function AdminRoutes() {
   const { user, loading } = useAuth()
@@ -26,6 +34,29 @@ function AdminRoutes() {
   </Routes>
 }
 
+function FacultyRoutes() {
+  const { user, loading } = useAuth()
+  if (loading) return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] text-sm text-[#71827c]">Checking your session…</div>
+  if (!user) return <Navigate to="/faculty/login" replace />
+  if (user.role !== 'faculty') return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] p-6 text-center text-[#203330]"><div><h1 className="text-2xl font-semibold">Faculty access required</h1><p className="mt-2 text-sm text-[#71827c]">Your account does not have access to this workspace.</p></div></div>
+  return <Routes><Route element={<FacultyLayout />}>
+    <Route index element={<FacultyDashboardPage />} />
+    <Route path="timetable" element={<FacultyDashboardPage showGreeting={false} />} />
+    <Route path="classroom/:entryId" element={<ClassroomPage />} />
+    <Route path="reports" element={<ReportsPage />} />
+    <Route path="reports/:sessionId" element={<LectureReportPage />} />
+    <Route path="reports/:sessionId/students/:studentId" element={<StudentReportPage />} />
+    <Route path="history" element={<HistoryPage />} />
+    <Route path="profile" element={<ProfilePage />} />
+    <Route path="*" element={<Navigate to="/faculty" replace />} />
+  </Route></Routes>
+}
+
 export default function App() {
-  return <AuthProvider><Routes><Route path="/login" element={<LoginPage />} /><Route path="*" element={<AdminRoutes />} /></Routes></AuthProvider>
+  return <AuthProvider><Routes>
+    <Route path="/login" element={<LoginPage />} />
+    <Route path="/faculty/login" element={<FacultyLoginPage />} />
+    <Route path="/faculty/*" element={<FacultyRoutes />} />
+    <Route path="*" element={<AdminRoutes />} />
+  </Routes></AuthProvider>
 }

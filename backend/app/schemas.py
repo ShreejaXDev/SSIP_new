@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, time
+from datetime import date, datetime, time
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -272,3 +272,27 @@ class TimetableOutput(ORMModel):
     starts_at: time
     ends_at: time
     room: str | None
+
+
+class LectureStartInput(BaseModel):
+    timetable_entry_id: uuid.UUID
+    scheduled_date: date
+    topic: str | None = Field(default=None, max_length=240)
+
+
+class AttendanceCorrection(BaseModel):
+    status: str = Field(pattern="^(present|absent)$")
+
+
+class LectureSessionOutput(BaseModel):
+    id: uuid.UUID
+    timetable_entry_id: uuid.UUID | None
+    subject_id: uuid.UUID
+    subject_name: str
+    division_id: uuid.UUID
+    division_name: str
+    scheduled_at: datetime
+    started_at: datetime | None
+    ended_at: datetime | None
+    status: str
+    topic: str | None

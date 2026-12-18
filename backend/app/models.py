@@ -225,6 +225,7 @@ class LectureSession(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[LectureStatus] = mapped_column(Enum(LectureStatus, name="lecture_status"), default=LectureStatus.SCHEDULED, index=True)
     topic: Mapped[str | None] = mapped_column(String(240))
+    __table_args__ = (Index("uq_lecture_timetable_schedule", "timetable_entry_id", "scheduled_at", unique=True),)
 
 
 class AttendanceRecord(Base):
