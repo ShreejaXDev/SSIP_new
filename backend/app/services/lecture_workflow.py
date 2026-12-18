@@ -8,9 +8,10 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import (AcademicYear, AttendanceRecord, AttendanceStatus, Division,
-                        EngagementObservation, Faculty, FacultySubjectAssignment,
+                        EngagementObservation, Faculty,
                         LectureReport, LectureSession, LectureStatus, Student,
-                        StudentEngagementSummary, Subject, TimetableEntry, User)
+                        StudentEngagementSummary, Subject, TimetableEntry, User, Role)
+from app.dependencies import scoped_department
 
 CLASSROOM_TZ = ZoneInfo("Asia/Kolkata")
 ATTENDANCE_WINDOW = timedelta(minutes=5)
@@ -38,20 +39,44 @@ def faculty_profile(db: Session, user: User) -> Faculty:
 
 
 def owned_session(db: Session, user: User, session_id: uuid.UUID) -> LectureSession:
-    faculty = faculty_profile(db, user)
     session = db.get(LectureSession, session_id)
-    if not session or session.faculty_id != faculty.id:
+    allowed = False
+    if session and user.role == Role.FACULTY:
+        profile = db.query(Faculty).filter_by(user_id=user.id).first()
+        allowed = bool(profile and session.faculty_id == profile.id)
+    elif session and user.role == Role.HOD:
+        department_id = scoped_department(user, db)
+        division = db.get(Division, session.division_id)
+        allowed = bool(division and division.department_id == department_id)
+    if not allowed:
         raise HTTPException(404, "Lecture session not found")
     return session
 
 
+def can_access_timetable_entry(db: Session, user: User, entry: TimetableEntry) -> bool:
+    if user.role == Role.FACULTY:
+        profile = db.query(Faculty).filter_by(user_id=user.id).first()
+        return bool(profile and entry.faculty_id == profile.id)
+    if user.role == Role.HOD:
+        division = db.get(Division, entry.division_id)
+        return bool(division and division.department_id == scoped_department(user, db))
+    return False
+
+
 def faculty_timetable(db: Session, user: User) -> list[dict]:
-    faculty = faculty_profile(db, user)
-    rows = db.query(TimetableEntry, Subject, Division, AcademicYear).join(Subject, Subject.id == TimetableEntry.subject_id).join(Division, Division.id == TimetableEntry.division_id).join(AcademicYear, AcademicYear.id == TimetableEntry.academic_year_id).filter(TimetableEntry.faculty_id == faculty.id, TimetableEntry.active.is_(True)).order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
+    query = db.query(TimetableEntry, Subject, Division, AcademicYear, Faculty, User).join(Subject, Subject.id == TimetableEntry.subject_id).join(Division, Division.id == TimetableEntry.division_id).join(AcademicYear, AcademicYear.id == TimetableEntry.academic_year_id).join(Faculty, Faculty.id == TimetableEntry.faculty_id).join(User, User.id == Faculty.user_id).filter(TimetableEntry.active.is_(True))
+    if user.role == Role.FACULTY:
+        faculty = faculty_profile(db, user)
+        query = query.filter(TimetableEntry.faculty_id == faculty.id)
+    elif user.role == Role.HOD:
+        query = query.filter(Division.department_id == scoped_department(user, db))
+    else:
+        raise HTTPException(403, "Faculty or HOD role required")
+    rows = query.order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
     now = now_local()
     result = []
-    for entry, subject, division, year in rows:
-        result.append({"id": entry.id, "faculty_id": faculty.id, "faculty_name": user.full_name,
+    for entry, subject, division, year, faculty, faculty_user in rows:
+        result.append({"id": entry.id, "faculty_id": faculty.id, "faculty_name": faculty_user.full_name,
                        "subject_id": subject.id, "subject_name": subject.name,
                        "division_id": division.id, "division_name": division.name,
                        "academic_year_id": year.id, "academic_year": year.label,
@@ -62,9 +87,9 @@ def faculty_timetable(db: Session, user: User) -> list[dict]:
 
 
 def start_lecture(db: Session, user: User, timetable_entry_id: uuid.UUID, scheduled_date: date, topic: str | None) -> LectureSession:
-    faculty = faculty_profile(db, user)
     entry = db.get(TimetableEntry, timetable_entry_id)
-    if not entry or not entry.active or entry.faculty_id != faculty.id:
+    authorized = can_access_timetable_entry(db, user, entry) if entry else False
+    if not entry or not entry.active or not authorized:
         raise HTTPException(404, "Assigned timetable entry not found")
     now = now_local()
     if scheduled_date != now.date() or scheduled_date.weekday() != entry.day_of_week:
@@ -76,7 +101,7 @@ def start_lecture(db: Session, user: User, timetable_entry_id: uuid.UUID, schedu
     duplicate = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=slot_start).first()
     if duplicate:
         raise HTTPException(409, "A session already exists for this timetable slot")
-    session = LectureSession(timetable_entry_id=entry.id, faculty_id=faculty.id,
+    session = LectureSession(timetable_entry_id=entry.id, faculty_id=entry.faculty_id,
                              subject_id=entry.subject_id, division_id=entry.division_id,
                              scheduled_at=slot_start,
                              started_at=now.astimezone(timezone.utc), status=LectureStatus.ATTENDANCE_COLLECTION, topic=topic)

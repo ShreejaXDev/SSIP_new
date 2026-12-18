@@ -158,6 +158,19 @@ class StudentOutput(ORMModel):
     face_enrollment_status: str = "not_enrolled"
 
 
+class HODStudentOutput(ORMModel):
+    id: uuid.UUID
+    full_name: str
+    enrollment_number: str
+    roll_number: str
+    division_id: uuid.UUID
+    email: EmailStr | None
+    contact_number: str | None
+    date_of_birth: date | None
+    profile_photo_url: str | None
+    is_active: bool
+
+
 class FaceConsentInput(BaseModel):
     consent_given: bool
 

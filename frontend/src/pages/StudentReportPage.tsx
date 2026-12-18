@@ -4,6 +4,7 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Too
 import { Card, Notice, PageTitle, secondaryButton } from '../components/FormBits'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { useAuth } from '../contexts/AuthContext'
 
 type Observation = { observed_at: string; lecture_minutes: number; score: number | null; confidence: number | null; quality: number | null; indicators: Record<string, unknown>; tracker_id: string | null }
 type StudentBreakdown = { student: { id: string; full_name: string; enrollment_number: string; roll_number: string; profile_photo_url: string | null }; lecture_session_id: string; subject_name: string; division_name: string; lecture_date: string; attendance_status: string; engagement_score: number | null; engagement_category: string; observations: Observation[]; previous_lecture_engagement: number | null; average_historical_engagement: number | null }
@@ -11,6 +12,8 @@ type StudentBreakdown = { student: { id: string; full_name: string; enrollment_n
 export default function StudentReportPage() {
   const { sessionId, studentId } = useParams()
   const navigate = useNavigate()
+  const { user } = useAuth()
+  const base = user?.role === 'hod' ? '/hod' : '/faculty'
   const [data, setData] = useState<StudentBreakdown | null>(null)
   const [selected, setSelected] = useState<Observation | null>(null)
   const [error, setError] = useState('')
@@ -22,7 +25,7 @@ export default function StudentReportPage() {
 
   const difference = data?.engagement_score != null && data.previous_lecture_engagement != null ? data.engagement_score - data.previous_lecture_engagement : null
   return <>
-    <PageTitle title="Individual student report" detail="Lecture-relative observations and comparison based only on recorded data." action={<button className={secondaryButton} onClick={() => navigate(`/faculty/reports/${sessionId}`)}>Back to lecture report</button>} />
+    <PageTitle title="Individual student report" detail="Lecture-relative observations and comparison based only on recorded data." action={<button className={secondaryButton} onClick={() => navigate(`${base}/reports/${sessionId}`)}>Back to lecture report</button>} />
     {error && <Notice tone="error">{error}</Notice>}{loading && <p className="text-sm text-[#71827c]">Loading student report…</p>}
     {data && <>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4"><Card className="md:col-span-2"><div className="flex items-center gap-4">{data.student.profile_photo_url ? <img src={data.student.profile_photo_url} alt="" className="size-14 rounded-full object-cover" /> : <div className="grid size-14 place-items-center rounded-full bg-[#edf2ee] text-lg font-semibold text-[#547267]">{data.student.full_name.slice(0,1)}</div>}<div><h2 className="font-semibold">{data.student.full_name}</h2><p className="mt-1 text-sm text-[#71827c]">Roll {data.student.roll_number} · {data.student.enrollment_number}</p></div></div></Card><Metric label="Division · subject" value={`${data.division_name} · ${data.subject_name}`} /><Metric label="Attendance" value={data.attendance_status.replaceAll('_',' ')} /><Metric label="Lecture date" value={new Date(data.lecture_date).toLocaleDateString()} /><Metric label="Engagement" value={data.engagement_score == null ? 'Insufficient evidence' : `${(data.engagement_score * 100).toFixed(1)}% · ${data.engagement_category.replaceAll('_',' ')}`} /></div>

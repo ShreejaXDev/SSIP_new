@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Card, Field, Notice, PageTitle, primaryButton, secondaryButton } from '../components/FormBits'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { useAuth } from '../contexts/AuthContext'
 import type { TimetableItem } from './FacultyDashboardPage'
 
 type LectureSession = { id: string; timetable_entry_id: string; subject_id: string; subject_name: string; division_id: string; division_name: string; scheduled_at: string; started_at: string | null; ended_at: string | null; status: string; topic: string | null }
@@ -22,6 +23,8 @@ function localDateString() {
 export default function ClassroomPage() {
   const { entryId } = useParams()
   const navigate = useNavigate()
+  const { user } = useAuth()
+  const base = user?.role === 'hod' ? '/hod' : '/faculty'
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const finalizedAutomatically = useRef('')
@@ -143,14 +146,14 @@ export default function ClassroomPage() {
     setBusy(true); setError('')
     try {
       const { data } = await api.post<{ session: LectureSession; report: unknown; message?: string }>(`/faculty/lectures/${session.id}/end`)
-      if (data.report) navigate(`/faculty/reports/${session.id}`, { replace: true })
-      else { setSession(data.session); setNotice(data.message ?? 'Lecture ended.'); navigate('/faculty/history') }
+      if (data.report) navigate(`${base}/reports/${session.id}`, { replace: true })
+      else { setSession(data.session); setNotice(data.message ?? 'Lecture ended.'); navigate(`${base}/history`) }
     } catch (reason) { setError(errorMessage(reason)) } finally { setBusy(false) }
   }
 
   const terminal = session && ['report_generated', 'completed', 'interrupted'].includes(session.status)
   return <>
-    <PageTitle title="Live classroom" detail="The selected timetable entry is tied to your account and assigned division." action={<button className={secondaryButton} onClick={() => navigate('/faculty/timetable')}>Back to timetable</button>} />
+    <PageTitle title="Live classroom" detail="The selected timetable entry is tied to your account and assigned division." action={<button className={secondaryButton} onClick={() => navigate(`${base}/timetable`)}>Back to timetable</button>} />
     {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}{notice && <div className="mb-4"><Notice tone="success">{notice}</Notice></div>}
     {loading ? <Card><p className="text-sm text-[#71827c]">Loading lecture…</p></Card> : entry && <>
       <div className="mb-5 grid gap-4 md:grid-cols-3"><Card><p className="text-xs uppercase tracking-wide text-[#84928b]">Division</p><p className="mt-2 font-semibold">{entry.division_name}</p></Card><Card><p className="text-xs uppercase tracking-wide text-[#84928b]">Subject</p><p className="mt-2 font-semibold">{entry.subject_name}</p></Card><Card><p className="text-xs uppercase tracking-wide text-[#84928b]">Lecture status</p><p className="mt-2 font-semibold capitalize">{session?.status.replaceAll('_', ' ') ?? 'Scheduled'}</p></Card></div>

@@ -57,6 +57,60 @@ def test_hod_department_scope_and_admin_only_write(client):
     assert api.post("/api/departments", headers=headers, json={"code": "ME", "name": "Mechanical"}).status_code == 403
 
 
+def test_hod_department_dashboard_records_and_timetable_management(client):
+    api, factory = client
+    with factory() as db:
+        own = Department(code="CSE", name="Computer Science")
+        other = Department(code="ECE", name="Electronics")
+        year = AcademicYear(label="2026-27", starts_on=date(2026, 6, 1), ends_on=date(2027, 5, 31), is_current=True)
+        semester = Semester(number=5, name="Semester 5")
+        hod_user = User(email="hod-scope@example.com", password_hash=hash_password("hod-password"), full_name="CSE HOD", role=Role.HOD)
+        faculty_user = User(email="department-faculty@example.com", password_hash=hash_password("faculty-password"), full_name="CSE Faculty", role=Role.FACULTY)
+        other_faculty_user = User(email="other-faculty@example.com", password_hash=hash_password("other-password"), full_name="ECE Faculty", role=Role.FACULTY)
+        db.add_all([own, other, year, semester, hod_user, faculty_user, other_faculty_user]); db.flush()
+        hod = HOD(user_id=hod_user.id, department_id=own.id, employee_id="HOD-CSE")
+        own_division = Division(department_id=own.id, academic_year_id=year.id, semester_id=semester.id, name="CSE-A")
+        other_division = Division(department_id=other.id, academic_year_id=year.id, semester_id=semester.id, name="ECE-A")
+        faculty = Faculty(user_id=faculty_user.id, department_id=own.id, employee_id="FAC-CSE")
+        other_faculty = Faculty(user_id=other_faculty_user.id, department_id=other.id, employee_id="FAC-ECE")
+        own_subject = Subject(department_id=own.id, code="CSE501", name="Networks")
+        other_subject = Subject(department_id=other.id, code="ECE501", name="Signals")
+        db.add_all([hod, own_division, other_division, faculty, other_faculty, own_subject, other_subject]); db.flush()
+        student = Student(full_name="CSE Student", enrollment_number="CSE-01", roll_number="1", division_id=own_division.id)
+        other_student = Student(full_name="ECE Student", enrollment_number="ECE-01", roll_number="1", division_id=other_division.id)
+        db.add_all([student, other_student])
+        db.add(FacultySubjectAssignment(faculty_id=faculty.id, subject_id=own_subject.id, division_id=own_division.id, academic_year_id=year.id))
+        db.add(FacultySubjectAssignment(faculty_id=other_faculty.id, subject_id=other_subject.id, division_id=other_division.id, academic_year_id=year.id))
+        db.commit()
+        ids = tuple(str(value.id) for value in (own_division, other_division, faculty, other_faculty, own_subject, other_subject, student, other_student, year))
+    own_division_id, other_division_id, faculty_id, other_faculty_id, subject_id, other_subject_id, student_id, other_student_id, year_id = ids
+    headers = auth(api, "hod-scope@example.com", "hod-password")
+    dashboard = api.get("/api/hod/dashboard", headers=headers)
+    assert dashboard.status_code == 200 and dashboard.json()["students"] == 1
+    hod_students = api.get("/api/students", headers=headers).json()
+    assert [row["id"] for row in hod_students] == [student_id]
+    assert "face_enrollment_status" not in hod_students[0]
+    assert api.get(f"/api/students/{other_student_id}", headers=headers).status_code == 404
+    assert [row["id"] for row in api.get("/api/hod/faculty", headers=headers).json()] == [faculty_id]
+    assert all(row["division_id"] == own_division_id for row in api.get("/api/timetable", headers=headers).json())
+    now = now_local()
+    start = (now - timedelta(minutes=10)).time().replace(second=0, microsecond=0)
+    end = (now + timedelta(minutes=40)).time().replace(second=0, microsecond=0)
+    slot = {"faculty_id": faculty_id, "subject_id": subject_id, "division_id": own_division_id, "academic_year_id": year_id, "day_of_week": now.weekday(), "starts_at": start.isoformat(), "ends_at": end.isoformat()}
+    created = api.post("/api/timetable", headers=headers, json=slot)
+    assert created.status_code == 201, created.text
+    outside = {**slot, "faculty_id": other_faculty_id, "subject_id": other_subject_id, "division_id": other_division_id}
+    assert api.post("/api/timetable", headers=headers, json=outside).status_code == 403
+    assert api.get("/api/hod/dashboard", headers=auth(api, "department-faculty@example.com", "faculty-password")).status_code == 403
+    lecture = api.post("/api/faculty/lectures", headers=headers, json={"timetable_entry_id": created.json()["id"], "scheduled_date": now.date().isoformat(), "topic": "Department review"})
+    assert lecture.status_code == 201, lecture.text
+    assert api.get(f"/api/faculty/lectures/{lecture.json()['id']}", headers=headers).status_code == 200
+    with factory() as db:
+        foreign_session = LectureSession(timetable_entry_id=None, faculty_id=uuid.UUID(other_faculty_id), subject_id=uuid.UUID(other_subject_id), division_id=uuid.UUID(other_division_id), scheduled_at=now, started_at=now, status=LectureStatus.ATTENDANCE_COLLECTION)
+        db.add(foreign_session); db.commit(); foreign_session_id = str(foreign_session.id)
+    assert api.get(f"/api/faculty/lectures/{foreign_session_id}", headers=headers).status_code == 404
+
+
 def test_invalid_login_is_rejected(client):
     api, _ = client
     response = api.post("/api/auth/login", json={"email": "nobody@example.com", "password": "wrong"})

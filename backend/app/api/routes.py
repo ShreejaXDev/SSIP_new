@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.dependencies import CurrentUser, Db, require_roles, scoped_department
@@ -14,6 +14,7 @@ from app.schemas import (AcademicYearCreate, AcademicYearOutput, AttendanceCorre
                         DivisionCreate, DivisionOutput, FacultyAssignmentCreate, FacultyAssignmentOutput, LoginInput,
                         FaceConsentInput, FacultyRegister, FacultyUpdate, HODRegister, HODUpdate, SemesterCreate,
                         SemesterOutput, StudentCreate, StudentOutput, StudentUpdate,
+                        HODStudentOutput,
                         SubjectCreate, SubjectOutput,
                         LectureStartInput, PasswordChangeInput, ProfileUpdate, TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
                         UserUpdate)
@@ -23,7 +24,7 @@ from app.services.lecture_workflow import (CLASSROOM_TZ, attendance_counts, atte
                                            faculty_timetable, finalize_attendance,
                                            owned_session, report_payload, session_payload,
                                            set_attendance, start_lecture,
-                                           student_engagement_payload)
+                                           student_engagement_payload, can_access_timetable_entry)
 
 router = APIRouter(prefix="/api")
 
@@ -139,6 +140,33 @@ def list_faculty(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
     return [faculty_payload(row) for row in db.query(Faculty).join(User).order_by(User.full_name).all()]
 
 
+@router.get("/hod/faculty")
+def hod_department_faculty(db: Db, user: User = Depends(require_roles(Role.HOD))):
+    department_id = scoped_department(user, db)
+    profiles = db.query(Faculty).join(User).filter(Faculty.department_id == department_id, User.is_active.is_(True)).order_by(User.full_name).all()
+    result = []
+    for profile in profiles:
+        assignments = db.query(FacultySubjectAssignment, Subject, Division, AcademicYear).join(Subject, Subject.id == FacultySubjectAssignment.subject_id).join(Division, Division.id == FacultySubjectAssignment.division_id).join(AcademicYear, AcademicYear.id == FacultySubjectAssignment.academic_year_id).filter(FacultySubjectAssignment.faculty_id == profile.id).all()
+        timetable = db.query(TimetableEntry, Subject, Division).join(Subject, Subject.id == TimetableEntry.subject_id).join(Division, Division.id == TimetableEntry.division_id).filter(TimetableEntry.faculty_id == profile.id, TimetableEntry.active.is_(True)).order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
+        result.append({**faculty_payload(profile),
+            "assignments": [{"subject": subject.name, "division": division.name, "academic_year": year.label} for _, subject, division, year in assignments],
+            "timetable": [{"subject": subject.name, "division": division.name, "day_of_week": entry.day_of_week, "starts_at": entry.starts_at, "ends_at": entry.ends_at} for entry, subject, division in timetable]})
+    return result
+
+
+@router.get("/hod/dashboard")
+def hod_dashboard(db: Db, user: User = Depends(require_roles(Role.HOD))):
+    department_id = scoped_department(user, db)
+    division_ids = select(Division.id).where(Division.department_id == department_id)
+    department = db.get(Department, department_id)
+    return {"department": department.name if department else "",
+            "faculty": db.query(func.count(Faculty.id)).filter(Faculty.department_id == department_id).scalar() or 0,
+            "divisions": db.query(func.count(Division.id)).filter(Division.department_id == department_id).scalar() or 0,
+            "students": db.query(func.count(Student.id)).filter(Student.division_id.in_(division_ids), Student.is_active.is_(True)).scalar() or 0,
+            "weekly_lectures": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.active.is_(True), TimetableEntry.division_id.in_(division_ids)).scalar() or 0,
+            "lecture_sessions": db.query(func.count(LectureSession.id)).filter(LectureSession.division_id.in_(division_ids)).scalar() or 0}
+
+
 @router.get("/admin/faculty/{faculty_id}")
 def get_faculty(faculty_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
     profile = db.get(Faculty, faculty_id)
@@ -215,24 +243,33 @@ def register_student(body: StudentCreate, db: Db, admin: User = Depends(require_
     return student_payload(student, db)
 
 
-@router.get("/students", response_model=list[StudentOutput])
-def list_students(db: Db, admin: User = Depends(require_roles(Role.ADMIN)), division_id: uuid.UUID | None = None, academic_year_id: uuid.UUID | None = None, semester_id: uuid.UUID | None = None):
+@router.get("/students")
+def list_students(db: Db, user: User = Depends(require_roles(Role.ADMIN, Role.HOD)), division_id: uuid.UUID | None = None, academic_year_id: uuid.UUID | None = None, semester_id: uuid.UUID | None = None):
     query = db.query(Student).join(Division)
+    if user.role == Role.HOD:
+        query = query.filter(Division.department_id == scoped_department(user, db))
     if division_id:
         query = query.filter(Student.division_id == division_id)
     if academic_year_id:
         query = query.filter(Division.academic_year_id == academic_year_id)
     if semester_id:
         query = query.filter(Division.semester_id == semester_id)
-    return [student_payload(row, db) for row in query.order_by(Student.full_name).all()]
+    rows = [student_payload(row, db) for row in query.order_by(Student.full_name).all()]
+    if user.role == Role.HOD:
+        return [HODStudentOutput(**{key: value for key, value in row.items() if key != "face_enrollment_status"}) for row in rows]
+    return rows
 
 
-@router.get("/students/{student_id}", response_model=StudentOutput)
-def get_student(student_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+@router.get("/students/{student_id}")
+def get_student(student_id: uuid.UUID, db: Db, user: User = Depends(require_roles(Role.ADMIN, Role.HOD))):
     student = db.get(Student, student_id)
-    if not student:
+    division = db.get(Division, student.division_id) if student else None
+    if not student or (user.role == Role.HOD and (not division or division.department_id != scoped_department(user, db))):
         raise HTTPException(404, "Student not found")
-    return student_payload(student, db)
+    payload = student_payload(student, db)
+    if user.role == Role.HOD:
+        return HODStudentOutput(**{key: value for key, value in payload.items() if key != "face_enrollment_status"})
+    return payload
 
 
 @router.patch("/students/{student_id}", response_model=StudentOutput)
@@ -634,9 +671,8 @@ def get_faculty_timetable(db: Db, user: CurrentUser):
 
 @router.get("/faculty/timetable/{entry_id}/session")
 def get_timetable_session(entry_id: uuid.UUID, scheduled_date: date, db: Db, user: CurrentUser):
-    faculty = faculty_profile(db, user)
     entry = db.get(TimetableEntry, entry_id)
-    if not entry or entry.faculty_id != faculty.id:
+    if not entry or not can_access_timetable_entry(db, user, entry):
         raise HTTPException(404, "Assigned timetable entry not found")
     scheduled_at = datetime.combine(scheduled_date, entry.starts_at, tzinfo=CLASSROOM_TZ)
     session = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=scheduled_at).first()
@@ -739,10 +775,15 @@ def get_student_lecture_engagement(session_id: uuid.UUID, student_id: uuid.UUID,
 def faculty_lecture_history(db: Db, user: CurrentUser, subject_id: uuid.UUID | None = None,
                             division_id: uuid.UUID | None = None, academic_year_id: uuid.UUID | None = None,
                             date_from: date | None = None, date_to: date | None = None):
-    faculty = faculty_profile(db, user)
     query = db.query(LectureSession).join(Division, Division.id == LectureSession.division_id).filter(
-        LectureSession.faculty_id == faculty.id,
         LectureSession.status.in_([LectureStatus.REPORT_GENERATED, LectureStatus.COMPLETED, LectureStatus.INTERRUPTED]))
+    if user.role == Role.FACULTY:
+        faculty = faculty_profile(db, user)
+        query = query.filter(LectureSession.faculty_id == faculty.id)
+    elif user.role == Role.HOD:
+        query = query.filter(Division.department_id == scoped_department(user, db))
+    else:
+        raise HTTPException(403, "Faculty or HOD role required")
     if subject_id:
         query = query.filter(LectureSession.subject_id == subject_id)
     if division_id:
@@ -775,10 +816,14 @@ def faculty_lecture_history(db: Db, user: CurrentUser, subject_id: uuid.UUID | N
 @router.get("/faculty/reports")
 def faculty_reports(db: Db, user: CurrentUser, subject_id: uuid.UUID | None = None,
                    division_id: uuid.UUID | None = None):
-    faculty = faculty_profile(db, user)
-    query = db.query(LectureSession).join(LectureReport, LectureReport.lecture_session_id == LectureSession.id).filter(
-        LectureSession.faculty_id == faculty.id,
-        LectureSession.status == LectureStatus.REPORT_GENERATED)
+    query = db.query(LectureSession).join(LectureReport, LectureReport.lecture_session_id == LectureSession.id).join(Division, Division.id == LectureSession.division_id).filter(LectureSession.status == LectureStatus.REPORT_GENERATED)
+    if user.role == Role.FACULTY:
+        faculty = faculty_profile(db, user)
+        query = query.filter(LectureSession.faculty_id == faculty.id)
+    elif user.role == Role.HOD:
+        query = query.filter(Division.department_id == scoped_department(user, db))
+    else:
+        raise HTTPException(403, "Faculty or HOD role required")
     if subject_id:
         query = query.filter(LectureSession.subject_id == subject_id)
     if division_id:

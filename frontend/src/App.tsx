@@ -15,6 +15,10 @@ import ReportsPage from './pages/ReportsPage'
 import StudentReportPage from './pages/StudentReportPage'
 import HistoryPage from './pages/HistoryPage'
 import LectureReportPage from './pages/LectureReportPage'
+import HodDashboardPage from './pages/HodDashboardPage'
+import DepartmentTimetablePage from './pages/DepartmentTimetablePage'
+import HodStudentsPage from './pages/HodStudentsPage'
+import HodFacultyPage from './pages/HodFacultyPage'
 
 function AdminRoutes() {
   const { user, loading } = useAuth()
@@ -52,11 +56,34 @@ function FacultyRoutes() {
   </Route></Routes>
 }
 
+function HodRoutes() {
+  const { user, loading } = useAuth()
+  if (loading) return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] text-sm text-[#71827c]">Checking your session…</div>
+  if (!user) return <Navigate to="/hod/login" replace />
+  if (user.role !== 'hod') return <div className="grid min-h-screen place-items-center bg-[#f4f5f0] p-6 text-center text-[#203330]"><div><h1 className="text-2xl font-semibold">HOD access required</h1><p className="mt-2 text-sm text-[#71827c]">Your account does not have access to this workspace.</p></div></div>
+  return <Routes><Route element={<FacultyLayout />}>
+    <Route index element={<HodDashboardPage />} />
+    <Route path="timetable" element={<FacultyDashboardPage showGreeting={false} />} />
+    <Route path="classroom/:entryId" element={<ClassroomPage />} />
+    <Route path="reports" element={<ReportsPage />} />
+    <Route path="reports/:sessionId" element={<LectureReportPage />} />
+    <Route path="reports/:sessionId/students/:studentId" element={<StudentReportPage />} />
+    <Route path="history" element={<HistoryPage />} />
+    <Route path="department-timetable" element={<DepartmentTimetablePage />} />
+    <Route path="students" element={<HodStudentsPage />} />
+    <Route path="faculty" element={<HodFacultyPage />} />
+    <Route path="profile" element={<ProfilePage />} />
+    <Route path="*" element={<Navigate to="/hod" replace />} />
+  </Route></Routes>
+}
+
 export default function App() {
   return <AuthProvider><Routes>
     <Route path="/login" element={<LoginPage />} />
     <Route path="/faculty/login" element={<FacultyLoginPage />} />
+    <Route path="/hod/login" element={<FacultyLoginPage intendedRole="hod" />} />
     <Route path="/faculty/*" element={<FacultyRoutes />} />
+    <Route path="/hod/*" element={<HodRoutes />} />
     <Route path="*" element={<AdminRoutes />} />
   </Routes></AuthProvider>
 }
