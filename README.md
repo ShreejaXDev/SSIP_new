@@ -4,7 +4,7 @@ Fresh implementation of the VargDarpan classroom attendance and academic analyti
 
 ## Repository status
 
-This repository was empty at initialization. This first checkpoint establishes the React + TypeScript + Vite frontend shell and a runnable FastAPI health service. The visual style is a temporary foundation because the legacy repository URL and assets were not included; the original brand can be applied after those references are supplied.
+This repository was empty at initialization. Phase 1 established the React + TypeScript + Vite frontend shell and FastAPI service. Phase 2 adds normalized PostgreSQL models, Alembic, signed-token authentication, admin provisioning, and department-scoped academic/timetable APIs. The visual style is a temporary foundation because the legacy repository URL and assets were not included; the original brand can be applied after those references are supplied. Neon credentials are not committed; set `DATABASE_URL` in `backend/.env` before applying migrations.
 
 ## Layout
 
@@ -43,4 +43,4 @@ Never commit secrets, raw student images, private datasets, or biometric informa
 
 ## Delivery boundaries
 
-The Admin, Faculty and HOD panels, backend architecture, camera workflows, face recognition, engagement inference, and reports are later phases. No model training or performance claim is made here.
+This checkpoint covers project foundation and backend architecture. Admin, Faculty and HOD panels, camera workflows, face recognition, engagement inference, and reports are later phases. No model training or performance claim is made here.
