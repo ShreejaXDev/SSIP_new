@@ -2,12 +2,12 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 
 const links = [
-  ['/', 'Overview'],
-  ['/faculty', 'Faculty'],
-  ['/hods', 'HODs'],
-  ['/students', 'Students'],
-  ['/academic-structure', 'Academic structure'],
-  ['/profile', 'Profile'],
+  ['/admin', 'Overview'],
+  ['/admin/faculty', 'Faculty'],
+  ['/admin/hods', 'HODs'],
+  ['/admin/students', 'Students'],
+  ['/admin/academic-structure', 'Academic structure'],
+  ['/admin/profile', 'Profile'],
 ]
 
 export default function AdminLayout() {
@@ -23,7 +23,7 @@ export default function AdminLayout() {
           <div><p className="font-semibold">VargDarpan <span className="font-normal text-[#64748B]">2.0</span></p><p className="text-xs text-[#64748B]">Administration</p></div>
         </div>
         <nav className="flex flex-wrap items-center gap-1">
-          {links.map(([href, label]) => <NavLink key={href} to={href} end={href === '/'} className={({ isActive }) => `rounded-lg px-3 py-2 text-sm ${isActive ? 'bg-[#FDF2F4] font-medium text-[#800020]' : 'text-[#64748B] hover:bg-[#FDF2F4]'}`}>{label}</NavLink>)}
+          {links.map(([href, label]) => <NavLink key={href} to={href} end={href === '/admin'} className={({ isActive }) => `rounded-lg px-3 py-2 text-sm ${isActive ? 'bg-[#FDF2F4] font-medium text-[#800020]' : 'text-[#64748B] hover:bg-[#FDF2F4]'}`}>{label}</NavLink>)}
         </nav>
         <div className="flex items-center gap-3">
           <span className="hidden text-sm text-[#657671] sm:block">{user?.full_name}</span>

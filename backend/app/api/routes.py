@@ -318,6 +318,8 @@ def login(body: LoginInput, db: Db):
     user = db.query(User).filter(User.email == body.email.lower()).first()
     if not user or not user.is_active or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Incorrect email or password", headers={"WWW-Authenticate": "Bearer"})
+    if user.role != body.role:
+        raise HTTPException(status_code=401, detail="These credentials do not match the selected role", headers={"WWW-Authenticate": "Bearer"})
     return TokenOutput(access_token=create_access_token(str(user.id)))
 
 

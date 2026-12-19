@@ -13,6 +13,7 @@ class ORMModel(BaseModel):
 class LoginInput(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=256)
+    role: Role
 
 
 class PasswordChangeInput(BaseModel):

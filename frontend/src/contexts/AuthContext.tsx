@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { api } from '../services/api'
 
 export type AppUser = { id: string; full_name: string; email: string; role: 'admin' | 'faculty' | 'hod'; is_active: boolean; profile_photo_url?: string | null }
-type AuthContextValue = { user: AppUser | null; loading: boolean; login: (email: string, password: string) => Promise<AppUser>; refreshUser: () => Promise<void>; logout: () => void }
+type AuthContextValue = { user: AppUser | null; loading: boolean; login: (email: string, password: string, role: AppUser['role']) => Promise<AppUser>; refreshUser: () => Promise<void>; logout: () => void }
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -17,8 +17,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(() => ({
     user,
     loading,
-    async login(email, password) {
-      const { data } = await api.post<{ access_token: string }>('/auth/login', { email, password })
+    async login(email, password, role) {
+      const { data } = await api.post<{ access_token: string }>('/auth/login', { email, password, role })
       sessionStorage.setItem('access_token', data.access_token)
       const profile = await api.get<AppUser>('/auth/me')
       setUser(profile.data)

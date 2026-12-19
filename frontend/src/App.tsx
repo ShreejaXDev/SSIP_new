@@ -8,7 +8,6 @@ import ProfilePage from './pages/ProfilePage'
 import StaffPage from './pages/StaffPage'
 import StudentsPage from './pages/StudentsPage'
 import FacultyLayout from './layouts/FacultyLayout'
-import FacultyLoginPage from './pages/FacultyLoginPage'
 import FacultyDashboardPage from './pages/FacultyDashboardPage'
 import ClassroomPage from './pages/ClassroomPage'
 import ReportsPage from './pages/ReportsPage'
@@ -19,6 +18,7 @@ import HodDashboardPage from './pages/HodDashboardPage'
 import DepartmentTimetablePage from './pages/DepartmentTimetablePage'
 import HodStudentsPage from './pages/HodStudentsPage'
 import HodFacultyPage from './pages/HodFacultyPage'
+import LandingPage from './pages/LandingPage'
 
 function AdminRoutes() {
   const { user, loading } = useAuth()
@@ -79,11 +79,13 @@ function HodRoutes() {
 
 export default function App() {
   return <AuthProvider><Routes>
+    <Route path="/" element={<LandingPage />} />
     <Route path="/login" element={<LoginPage />} />
-    <Route path="/faculty/login" element={<FacultyLoginPage />} />
-    <Route path="/hod/login" element={<FacultyLoginPage intendedRole="hod" />} />
+    <Route path="/faculty/login" element={<LoginPage />} />
+    <Route path="/hod/login" element={<LoginPage />} />
     <Route path="/faculty/*" element={<FacultyRoutes />} />
     <Route path="/hod/*" element={<HodRoutes />} />
-    <Route path="*" element={<AdminRoutes />} />
+    <Route path="/admin/*" element={<AdminRoutes />} />
+    <Route path="*" element={<Navigate to="/" replace />} />
   </Routes></AuthProvider>
 }

@@ -17,7 +17,7 @@ export default function FacultyLoginPage({ intendedRole = 'faculty' }: { intende
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('')
     try {
-      const profile = await login(email, password)
+      const profile = await login(email, password, intendedRole)
       if (profile.role !== intendedRole) { logout(); setError(`This sign-in is for ${intendedRole === 'hod' ? 'HOD' : 'Faculty'} accounts.`); return }
       navigate(`/${intendedRole}`, { replace: true })
     } catch (reason) { setError(errorMessage(reason)) } finally { setBusy(false) }

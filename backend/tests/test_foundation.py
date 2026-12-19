@@ -11,7 +11,8 @@ from app.services.lecture_workflow import now_local
 
 
 def auth(client, email, password):
-    result = client.post("/api/auth/login", json={"email": email, "password": password})
+    role = "hod" if email.startswith("hod") else "faculty" if "faculty" in email or "lecturer" in email else "admin"
+    result = client.post("/api/auth/login", json={"email": email, "password": password, "role": role})
     assert result.status_code == 200
     return {"Authorization": f"Bearer {result.json()['access_token']}"}
 
@@ -113,7 +114,7 @@ def test_hod_department_dashboard_records_and_timetable_management(client):
 
 def test_invalid_login_is_rejected(client):
     api, _ = client
-    response = api.post("/api/auth/login", json={"email": "nobody@example.com", "password": "wrong"})
+    response = api.post("/api/auth/login", json={"email": "nobody@example.com", "password": "wrong", "role": "admin"})
     assert response.status_code == 401
 
 
@@ -128,8 +129,9 @@ def test_admin_can_update_own_profile_and_change_password(client):
     assert updated.json()["full_name"] == "Admin Updated"
     assert api.post("/api/auth/change-password", headers=headers, json={"current_password": "wrong", "new_password": "replacement-password"}).status_code == 400
     assert api.post("/api/auth/change-password", headers=headers, json={"current_password": "starting-password", "new_password": "replacement-password"}).status_code == 204
-    assert api.post("/api/auth/login", json={"email": "admin-profile@example.com", "password": "starting-password"}).status_code == 401
-    assert api.post("/api/auth/login", json={"email": "admin-profile@example.com", "password": "replacement-password"}).status_code == 200
+    assert api.post("/api/auth/login", json={"email": "admin-profile@example.com", "password": "starting-password", "role": "admin"}).status_code == 401
+    assert api.post("/api/auth/login", json={"email": "admin-profile@example.com", "password": "replacement-password", "role": "admin"}).status_code == 200
+    assert api.post("/api/auth/login", json={"email": "admin-profile@example.com", "password": "replacement-password", "role": "faculty"}).status_code == 401
 
 
 def test_faculty_timetable_is_scoped_and_conflicts_are_rejected(client):
@@ -185,7 +187,7 @@ def test_admin_user_provision_edit_and_deactivation(client):
     assert api.get("/api/users", headers=headers, params={"role": "faculty"}).json()[0]["id"] == user_id
     assert api.patch(f"/api/users/{user_id}", headers=headers, json={"full_name": "Updated Faculty"}).json()["full_name"] == "Updated Faculty"
     assert api.patch(f"/api/users/{user_id}", headers=headers, json={"is_active": False}).status_code == 200
-    assert api.post("/api/auth/login", json={"email": "new@example.com", "password": "long-secure-password"}).status_code == 401
+    assert api.post("/api/auth/login", json={"email": "new@example.com", "password": "long-secure-password", "role": "faculty"}).status_code == 401
     assert api.patch(f"/api/users/{admin_id}", headers=headers, json={"is_active": False}).status_code == 403
 
 

@@ -57,11 +57,15 @@ def read_boxes(path):
             number = int(row['frame'])
             person = row['person'].strip()
             people = frames.setdefault(number, {})
-            if not person or person in people or number < 0:
+            if person in people or number < 0:
                 raise ValueError('Invalid or duplicate person or frame')
             if person == '-':
+                if any(row[k].strip() for k in ('left', 'top', 'right', 'bottom')):
+                    raise ValueError('Empty frame coordinates must be blank')
                 people[person] = None
                 continue
+            if not person:
+                raise ValueError('Missing person pseudonym')
             box = [float(row[k]) for k in ('left', 'top', 'right', 'bottom')]
             if not np.isfinite(box).all() or min(box) < 0 or box[2] <= box[0] or box[3] <= box[1]:
                 raise ValueError('Invalid bounding box')
