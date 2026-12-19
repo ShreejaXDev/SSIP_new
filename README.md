@@ -29,6 +29,23 @@ uvicorn app.main:app --reload
 
 After migrations are applied, create the first Admin interactively with `python -m app.bootstrap_admin` from `backend/`. Password entry is hidden and the value is hashed before storage.
 
+Alternatively, to seed the default **Admin**, **HOD**, and **Faculty** accounts (with department-scoped profiles for HOD and Faculty), run:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m app.seed_roles
+```
+
+### Default Role-Based Login Credentials
+
+| Role | Login Path | Email | Password | Access Scope |
+| :--- | :--- | :--- | :--- | :--- |
+| **Admin** | `/login` | `admin@charusat.ac.in` | `admin@123` | Full system administration (staff, students, academic structure, departments) |
+| **HOD** | `/hod/login` | `hod@charusat.ac.in` | `hod@123` | Department-scoped HOD dashboard, department timetable, students, faculty, and lectures |
+| **Faculty** | `/faculty/login` | `faculty@charusat.ac.in` | `faculty@123` | Faculty workspace, personal timetable, classroom sessions, reports, and history |
+
+> **Note:** Change these demo passwords in production or via the Profile page after signing in.
+
 Frontend (Node 20+):
 
 ```powershell

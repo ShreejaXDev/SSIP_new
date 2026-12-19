@@ -1,102 +1,494 @@
+import { Pencil, PlusCircle, Power, ShieldCheck, Users } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Card, Field, Notice, PageTitle, SelectField, primaryButton, secondaryButton } from '../components/FormBits'
+import { Field, Notice, SelectField, primaryButton, secondaryButton } from '../components/FormBits'
+import {
+  ConfirmationDialog,
+  DataTable,
+  EmptyState,
+  FilterPanel,
+  LoadingState,
+  Modal,
+  PageHeader,
+  Pagination,
+  SearchBar,
+  StatusBadge,
+  statusToneFor,
+} from '../components/ui'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
 
 type Division = { id: string; name: string; department_id: string; academic_year_id: string; semester_id: string }
 type AcademicYear = { id: string; label: string }
 type Semester = { id: string; number: number; name: string }
-type Student = { id: string; full_name: string; enrollment_number: string; roll_number: string; division_id: string; email: string | null; contact_number: string | null; date_of_birth: string | null; profile_photo_url: string | null; is_active: boolean; face_enrollment_status: string }
+type Student = {
+  id: string
+  full_name: string
+  enrollment_number: string
+  roll_number: string
+  division_id: string
+  email: string | null
+  contact_number: string | null
+  date_of_birth: string | null
+  profile_photo_url: string | null
+  is_active: boolean
+  face_enrollment_status: string
+}
+
+const PAGE_SIZE = 10
 
 export default function StudentsPage() {
   const [students, setStudents] = useState<Student[]>([])
   const [divisions, setDivisions] = useState<Division[]>([])
-  const [filter, setFilter] = useState('')
-  const [filterYear, setFilterYear] = useState('')
-  const [filterSemester, setFilterSemester] = useState('')
   const [years, setYears] = useState<AcademicYear[]>([])
   const [semesters, setSemesters] = useState<Semester[]>([])
+  const [search, setSearch] = useState('')
+  const [filterDivision, setFilterDivision] = useState('')
+  const [filterYear, setFilterYear] = useState('')
+  const [filterSemester, setFilterSemester] = useState('')
+  const [page, setPage] = useState(1)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const [consented, setConsented] = useState<Record<string, boolean>>({})
-  const divisionMap = useMemo(() => new Map(divisions.map((division) => [division.id, division.name])), [divisions])
+  const [busy, setBusy] = useState(false)
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [editTarget, setEditTarget] = useState<Student | null>(null)
+  const [toggleTarget, setToggleTarget] = useState<Student | null>(null)
+  const [consentTarget, setConsentTarget] = useState<{ student: Student; consentGiven: boolean } | null>(null)
+
+  const divisionMap = useMemo(() => new Map(divisions.map((d) => [d.id, d.name])), [divisions])
 
   async function refresh() {
-    setLoading(true); setError('')
+    setLoading(true)
+    setError('')
     try {
-      const [studentResult, divisionResult, yearResult, semesterResult] = await Promise.all([api.get<Student[]>('/students'), api.get<Division[]>('/divisions'), api.get<AcademicYear[]>('/academic-years'), api.get<Semester[]>('/semesters')])
-      setStudents(studentResult.data); setDivisions(divisionResult.data); setYears(yearResult.data); setSemesters(semesterResult.data)
-      setConsented(Object.fromEntries(studentResult.data.map((student) => [student.id, student.face_enrollment_status === 'consented_pending'])))
-    } catch (reason) { setError(errorMessage(reason)) } finally { setLoading(false) }
+      const [studentResult, divisionResult, yearResult, semesterResult] = await Promise.all([
+        api.get<Student[]>('/students'),
+        api.get<Division[]>('/divisions'),
+        api.get<AcademicYear[]>('/academic-years'),
+        api.get<Semester[]>('/semesters'),
+      ])
+      setStudents(studentResult.data)
+      setDivisions(divisionResult.data)
+      setYears(yearResult.data)
+      setSemesters(semesterResult.data)
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setLoading(false)
+    }
   }
-  useEffect(() => { void refresh() }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [])
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return students.filter((student) => {
+      const division = divisions.find((item) => item.id === student.division_id)
+      if (filterDivision && student.division_id !== filterDivision) return false
+      if (filterYear && division?.academic_year_id !== filterYear) return false
+      if (filterSemester && division?.semester_id !== filterSemester) return false
+      if (!q) return true
+      return (
+        student.full_name.toLowerCase().includes(q) ||
+        student.enrollment_number.toLowerCase().includes(q) ||
+        student.roll_number.toLowerCase().includes(q) ||
+        (student.email ?? '').toLowerCase().includes(q)
+      )
+    })
+  }, [students, divisions, search, filterDivision, filterYear, filterSemester])
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const currentPage = Math.min(page, totalPages)
+  const paginated = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   async function register(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setMessage(''); setError('')
+    event.preventDefault()
+    setMessage('')
+    setError('')
+    setBusy(true)
     const form = event.currentTarget
     const body = Object.fromEntries(new FormData(form)) as Record<string, string>
-    for (const key of ['email', 'contact_number', 'date_of_birth', 'profile_photo_url']) if (!body[key]) delete body[key]
-    try { await api.post('/students', body); form.reset(); setMessage('Student registered.'); await refresh() }
-    catch (reason) { setError(errorMessage(reason)) }
-  }
-
-  async function recordConsent(student: Student, consentGiven: boolean) {
-    const instruction = consentGiven
-      ? `Record that consent was provided for ${student.full_name}'s future face enrollment? No image or embedding will be captured in this step.`
-      : `Record that consent was declined or withdrawn for ${student.full_name}?`
-    if (!window.confirm(instruction)) return
-    setError(''); setMessage('')
+    for (const key of ['email', 'contact_number', 'date_of_birth', 'profile_photo_url']) {
+      if (!body[key]) delete body[key]
+    }
     try {
-      const { data } = await api.post(`/students/${student.id}/face-consent`, { consent_given: consentGiven })
-      setConsented((current) => ({ ...current, [student.id]: data.consent_given }))
-      setMessage(data.enrollment_status === 'pending_model_enrollment' ? 'Consent recorded. Face enrollment remains pending the Phase 6 recognition pipeline.' : 'Consent withdrawal recorded.')
+      await api.post('/students', body)
+      form.reset()
+      setCreateOpen(false)
+      setMessage('Student registered successfully.')
       await refresh()
-    } catch (reason) { setError(errorMessage(reason)) }
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function updateStudent(student: Student, event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setError(''); setMessage('')
-    const form = event.currentTarget
-    const body = Object.fromEntries(new FormData(form)) as Record<string, string>
-    for (const key of ['email', 'contact_number', 'date_of_birth', 'profile_photo_url']) if (!body[key]) delete body[key]
-    try { await api.patch(`/students/${student.id}`, body); setMessage('Student record updated.'); await refresh() }
-    catch (reason) { setError(errorMessage(reason)) }
+    event.preventDefault()
+    setError('')
+    setMessage('')
+    setBusy(true)
+    const body = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>
+    for (const key of ['email', 'contact_number', 'date_of_birth', 'profile_photo_url']) {
+      if (!body[key]) delete body[key]
+    }
+    try {
+      await api.patch(`/students/${student.id}`, body)
+      setEditTarget(null)
+      setMessage('Student record updated.')
+      await refresh()
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  async function toggleStudent(student: Student) {
-    const action = student.is_active ? 'deactivate' : 'reactivate'
-    if (!window.confirm(`Are you sure you want to ${action} ${student.full_name}?`)) return
-    try { await api.patch(`/students/${student.id}`, { is_active: !student.is_active }); setMessage(`Student ${action}d.`); await refresh() }
-    catch (reason) { setError(errorMessage(reason)) }
+  async function confirmConsent() {
+    if (!consentTarget) return
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const { data } = await api.post(`/students/${consentTarget.student.id}/face-consent`, {
+        consent_given: consentTarget.consentGiven,
+      })
+      setMessage(
+        data.enrollment_status === 'pending_model_enrollment'
+          ? 'Consent recorded. Face enrollment remains pending the recognition pipeline.'
+          : 'Consent withdrawal recorded.',
+      )
+      setConsentTarget(null)
+      await refresh()
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const visible = students.filter((student) => {
-    const division = divisions.find((item) => item.id === student.division_id)
-    return (!filter || student.division_id === filter) && (!filterYear || division?.academic_year_id === filterYear) && (!filterSemester || division?.semester_id === filterSemester)
-  })
-  return <>
-    <PageTitle title="Student management" detail="Register students and maintain division records. Biometric enrollment requires consent." />
-    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(350px,.72fr)]">
-      <Card>
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-3"><h2 className="font-semibold">Students <span className="ml-1 text-sm font-normal text-[#64748B]">{visible.length}</span></h2><div className="grid gap-2 sm:grid-cols-3"><SelectField aria-label="Filter by year" label="Academic year" value={filterYear} onChange={(event) => setFilterYear(event.target.value)}><option value="">All years</option>{years.map((year) => <option key={year.id} value={year.id}>{year.label}</option>)}</SelectField><SelectField aria-label="Filter by semester" label="Semester" value={filterSemester} onChange={(event) => setFilterSemester(event.target.value)}><option value="">All semesters</option>{semesters.map((semester) => <option key={semester.id} value={semester.id}>{semester.name}</option>)}</SelectField><SelectField aria-label="Filter by division" label="Division" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="">All divisions</option>{divisions.map((division) => <option key={division.id} value={division.id}>{division.name}</option>)}</SelectField></div></div>
-        {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}{message && <div className="mb-4"><Notice tone="success">{message}</Notice></div>}
-        {loading ? <p className="text-sm text-[#64748B]">Loading students…</p> : visible.length === 0 ? <p className="text-sm text-[#64748B]">No student records in this view.</p> : <div className="space-y-3">{visible.map((student) => <article key={student.id} className="rounded-xl border border-[#e4e9e5] p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="flex items-center gap-3">{student.profile_photo_url ? <img src={student.profile_photo_url} alt="" className="size-11 rounded-full object-cover" /> : <div className="grid size-11 place-items-center rounded-full bg-[#FDF2F4] text-sm font-semibold text-[#800020]">{student.full_name.slice(0, 1).toUpperCase()}</div>}<div><h3 className="font-medium">{student.full_name}</h3><p className="mt-1 text-xs text-[#64748B]">Roll {student.roll_number} · {student.enrollment_number} · Division {divisionMap.get(student.division_id) ?? '—'}</p></div></div><span className={`rounded-full px-2.5 py-1 text-xs ${student.is_active ? 'bg-emerald-50 text-emerald-800' : 'bg-stone-100 text-stone-600'}`}>{student.is_active ? 'Active' : 'Inactive'}</span></div><div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-3"><p className="text-xs text-[#64748B]">Face enrollment: {student.face_enrollment_status === 'enrolled' ? 'Enrolled' : student.face_enrollment_status === 'consented_pending' || consented[student.id] ? 'Consent recorded · awaiting model' : student.face_enrollment_status === 'consent_declined' ? 'Consent withdrawn' : 'Not enrolled'}</p><div className="flex flex-wrap gap-2"><button className={secondaryButton} onClick={() => void recordConsent(student, true)}>Record consent</button>{(consented[student.id] || student.face_enrollment_status === 'consented_pending') && <button className={secondaryButton} onClick={() => void recordConsent(student, false)}>Withdraw</button>}<button className="px-2 py-2 text-sm font-medium text-[#800020]" onClick={() => void toggleStudent(student)}>{student.is_active ? 'Deactivate' : 'Reactivate'}</button></div></div><details className="group mt-2"><summary className="cursor-pointer py-2 text-sm font-medium text-[#800020]">View / edit student record</summary><form onSubmit={(event) => void updateStudent(student, event)} className="grid gap-3 border-t border-[#E2E8F0] pt-4 sm:grid-cols-2"><Field label="Full name" name="full_name" required defaultValue={student.full_name} /><Field label="Enrollment number" name="enrollment_number" required defaultValue={student.enrollment_number} /><Field label="Roll number" name="roll_number" required defaultValue={student.roll_number} /><SelectField label="Division" name="division_id" required defaultValue={student.division_id}>{divisions.map((division) => <option key={division.id} value={division.id}>{division.name}</option>)}</SelectField><Field label="Email" name="email" type="email" defaultValue={student.email ?? ''} /><Field label="Contact number" name="contact_number" defaultValue={student.contact_number ?? ''} /><Field label="Date of birth" name="date_of_birth" type="date" defaultValue={student.date_of_birth ?? ''} /><Field label="Profile photo URL" name="profile_photo_url" type="url" defaultValue={student.profile_photo_url ?? ''} /><button className={`${primaryButton} sm:col-span-2`}>Save student record</button></form></details></article>)}</div>}
-      </Card>
-      <Card>
-        <h2 className="mb-1 font-semibold">Register student</h2><p className="mb-5 text-sm text-[#78867f]">Student enrollment numbers and roll numbers must be unique within the required scope.</p>
+  async function confirmToggle() {
+    if (!toggleTarget) return
+    setBusy(true)
+    setError('')
+    try {
+      await api.patch(`/students/${toggleTarget.id}`, { is_active: !toggleTarget.is_active })
+      setMessage(`Student ${toggleTarget.is_active ? 'deactivated' : 'reactivated'}.`)
+      setToggleTarget(null)
+      await refresh()
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Student Registry"
+        eyebrowIcon={Users}
+        title="Student Management"
+        detail="Register students, manage division enrollments, and track biometric consent records."
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              setError('')
+              setCreateOpen(true)
+            }}
+            disabled={!divisions.length}
+            className={primaryButton}
+          >
+            <PlusCircle className="size-4" />
+            Register Student
+          </button>
+        }
+      />
+
+      {error && <Notice tone="error">{error}</Notice>}
+      {message && <Notice tone="success">{message}</Notice>}
+      {!divisions.length && !loading && (
+        <Notice>Create academic years, semesters, and divisions in Academic Structure before registering students.</Notice>
+      )}
+
+      <FilterPanel>
+        <SearchBar
+          value={search}
+          onChange={(v) => {
+            setSearch(v)
+            setPage(1)
+          }}
+          placeholder="Search by name, enrollment no, roll no…"
+          className="min-w-[240px] flex-1"
+        />
+        <SelectField
+          label="Academic year"
+          value={filterYear}
+          onChange={(e) => {
+            setFilterYear(e.target.value)
+            setPage(1)
+          }}
+          className="w-full sm:w-40"
+        >
+          <option value="">All years</option>
+          {years.map((y) => (
+            <option key={y.id} value={y.id}>
+              {y.label}
+            </option>
+          ))}
+        </SelectField>
+        <SelectField
+          label="Semester"
+          value={filterSemester}
+          onChange={(e) => {
+            setFilterSemester(e.target.value)
+            setPage(1)
+          }}
+          className="w-full sm:w-40"
+        >
+          <option value="">All semesters</option>
+          {semesters.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </SelectField>
+        <SelectField
+          label="Division"
+          value={filterDivision}
+          onChange={(e) => {
+            setFilterDivision(e.target.value)
+            setPage(1)
+          }}
+          className="w-full sm:w-40"
+        >
+          <option value="">All divisions</option>
+          {divisions.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
+          ))}
+        </SelectField>
+      </FilterPanel>
+
+      {loading ? (
+        <LoadingState message="Loading student records…" rows={5} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="No student records found"
+          description="Try clearing your filters or register a new student."
+          action={
+            divisions.length > 0 && (
+              <button type="button" onClick={() => setCreateOpen(true)} className={primaryButton}>
+                <PlusCircle className="size-4" />
+                Register Student
+              </button>
+            )
+          }
+        />
+      ) : (
+        <section className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
+          <DataTable
+            minWidth="min-w-[920px]"
+            headers={
+              <tr>
+                <th className="px-4 py-3">Student</th>
+                <th className="px-4 py-3">Roll / Enrollment</th>
+                <th className="px-4 py-3">Division</th>
+                <th className="px-4 py-3">Contact</th>
+                <th className="px-4 py-3">Face Consent</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            }
+          >
+            {paginated.map((student) => (
+              <tr key={student.id} className="hover:bg-[#FAF9F6]">
+                <td className="px-4 py-3.5">
+                  <div className="flex items-center gap-3">
+                    {student.profile_photo_url ? (
+                      <img src={student.profile_photo_url} alt="" className="size-10 rounded-full object-cover" />
+                    ) : (
+                      <div className="grid size-10 shrink-0 place-items-center rounded-full bg-[#FDF2F4] text-xs font-bold text-[#800020] border border-[#F8C8D1]">
+                        {student.full_name.slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <div>
+                      <p className="font-semibold text-[#1E293B]">{student.full_name}</p>
+                      <p className="text-xs text-[#64748B]">{student.email || 'No email'}</p>
+                    </div>
+                  </div>
+                </td>
+                <td className="px-4 py-3.5 text-xs">
+                  <p className="font-bold text-[#1E293B]">Roll {student.roll_number}</p>
+                  <p className="font-mono text-[#64748B]">{student.enrollment_number}</p>
+                </td>
+                <td className="px-4 py-3.5 text-xs font-semibold text-[#334155]">
+                  Div {divisionMap.get(student.division_id) ?? '—'}
+                </td>
+                <td className="px-4 py-3.5 text-xs text-[#475569]">{student.contact_number || '—'}</td>
+                <td className="px-4 py-3.5">
+                  <StatusBadge tone={statusToneFor(student.face_enrollment_status)}>
+                    {student.face_enrollment_status.replaceAll('_', ' ')}
+                  </StatusBadge>
+                </td>
+                <td className="px-4 py-3.5">
+                  <StatusBadge tone={student.is_active ? 'green' : 'red'} dot>
+                    {student.is_active ? 'Active' : 'Inactive'}
+                  </StatusBadge>
+                </td>
+                <td className="px-4 py-3.5">
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      title="Record / update consent"
+                      onClick={() =>
+                        setConsentTarget({
+                          student,
+                          consentGiven: student.face_enrollment_status !== 'consented_pending',
+                        })
+                      }
+                      className="rounded-lg border border-[#E2E8F0] p-1.5 text-[#475569] hover:border-[#F8C8D1] hover:bg-[#FDF2F4] hover:text-[#800020] cursor-pointer"
+                    >
+                      <ShieldCheck className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Edit student"
+                      onClick={() => setEditTarget(student)}
+                      className="rounded-lg border border-[#E2E8F0] p-1.5 text-[#475569] hover:border-[#F8C8D1] hover:bg-[#FDF2F4] hover:text-[#800020] cursor-pointer"
+                    >
+                      <Pencil className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      title={student.is_active ? 'Deactivate' : 'Reactivate'}
+                      onClick={() => setToggleTarget(student)}
+                      className="rounded-lg border border-[#E2E8F0] p-1.5 text-[#475569] hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                    >
+                      <Power className="size-4" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </DataTable>
+
+          <Pagination
+            page={currentPage}
+            totalPages={totalPages}
+            totalItems={filtered.length}
+            onPageChange={setPage}
+          />
+        </section>
+      )}
+
+      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Register Student">
         <form onSubmit={register} className="space-y-4">
           <Field label="Full name" name="full_name" required maxLength={160} />
-          <Field label="Enrollment number" name="enrollment_number" required maxLength={60} />
-          <div className="grid grid-cols-2 gap-3"><Field label="Roll number" name="roll_number" required maxLength={30} /><SelectField label="Division" name="division_id" required defaultValue=""><option value="" disabled>Select division</option>{divisions.map((division) => <option key={division.id} value={division.id}>{division.name}</option>)}</SelectField></div>
-          <Field label="Email" name="email" type="email" />
-          <div className="grid grid-cols-2 gap-3"><Field label="Contact number" name="contact_number" type="tel" /><Field label="Date of birth" name="date_of_birth" type="date" /></div>
-          <Field label="Profile photo URL" name="profile_photo_url" type="url" />
-          <button className={primaryButton} disabled={!divisions.length}>Register student</button>
-          {!divisions.length && <p className="text-sm text-amber-800">Create academic years, semesters, and divisions first.</p>}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Enrollment number" name="enrollment_number" required maxLength={60} />
+            <Field label="Roll number" name="roll_number" required maxLength={30} />
+          </div>
+          <SelectField label="Division" name="division_id" required defaultValue="">
+            <option value="" disabled>
+              Select division
+            </option>
+            {divisions.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </SelectField>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Email" name="email" type="email" />
+            <Field label="Contact number" name="contact_number" type="tel" />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Date of birth" name="date_of_birth" type="date" />
+            <Field label="Profile photo URL" name="profile_photo_url" type="url" />
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <button type="button" onClick={() => setCreateOpen(false)} className={secondaryButton}>
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className={primaryButton}>
+              {busy ? 'Registering…' : 'Register Student'}
+            </button>
+          </div>
         </form>
-        <div className="mt-5"><Notice>For privacy, this phase records consent only. Camera capture, face detection, and encrypted embedding enrollment will be enabled with the evaluated recognition pipeline.</Notice></div>
-      </Card>
+      </Modal>
+
+      <Modal open={!!editTarget} onClose={() => setEditTarget(null)} title={`Edit ${editTarget?.full_name ?? 'Student'}`}>
+        {editTarget && (
+          <form onSubmit={(e) => void updateStudent(editTarget, e)} className="space-y-4">
+            <Field label="Full name" name="full_name" required defaultValue={editTarget.full_name} />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Enrollment number" name="enrollment_number" required defaultValue={editTarget.enrollment_number} />
+              <Field label="Roll number" name="roll_number" required defaultValue={editTarget.roll_number} />
+            </div>
+            <SelectField label="Division" name="division_id" required defaultValue={editTarget.division_id}>
+              {divisions.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </SelectField>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Email" name="email" type="email" defaultValue={editTarget.email ?? ''} />
+              <Field label="Contact number" name="contact_number" defaultValue={editTarget.contact_number ?? ''} />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Date of birth" name="date_of_birth" type="date" defaultValue={editTarget.date_of_birth ?? ''} />
+              <Field label="Profile photo URL" name="profile_photo_url" type="url" defaultValue={editTarget.profile_photo_url ?? ''} />
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <button type="button" onClick={() => setEditTarget(null)} className={secondaryButton}>
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className={primaryButton}>
+                {busy ? 'Saving…' : 'Save Student'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <ConfirmationDialog
+        open={!!toggleTarget}
+        onClose={() => setToggleTarget(null)}
+        onConfirm={() => void confirmToggle()}
+        busy={busy}
+        title={toggleTarget?.is_active ? 'Deactivate Student' : 'Reactivate Student'}
+        message={
+          toggleTarget
+            ? `Are you sure you want to ${toggleTarget.is_active ? 'deactivate' : 'reactivate'} ${toggleTarget.full_name}?`
+            : ''
+        }
+        confirmLabel={toggleTarget?.is_active ? 'Deactivate' : 'Reactivate'}
+        tone={toggleTarget?.is_active ? 'danger' : 'primary'}
+      />
+
+      <ConfirmationDialog
+        open={!!consentTarget}
+        onClose={() => setConsentTarget(null)}
+        onConfirm={() => void confirmConsent()}
+        busy={busy}
+        title={consentTarget?.consentGiven ? 'Record Face Enrollment Consent' : 'Withdraw Consent'}
+        message={
+          consentTarget?.consentGiven
+            ? `Record that consent was provided for ${consentTarget.student.full_name}'s future face enrollment? No image or embedding will be captured in this step.`
+            : `Record that consent was declined or withdrawn for ${consentTarget?.student.full_name}?`
+        }
+        confirmLabel={consentTarget?.consentGiven ? 'Record Consent' : 'Withdraw Consent'}
+        tone={consentTarget?.consentGiven ? 'primary' : 'danger'}
+      />
     </div>
-  </>
+  )
 }

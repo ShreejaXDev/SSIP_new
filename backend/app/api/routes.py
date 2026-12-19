@@ -109,6 +109,41 @@ def update_staff_profile(profile, body_data: dict, db: Session, actor: User):
 
 @router.get("/admin/dashboard")
 def admin_dashboard(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    departments = db.query(Department).filter(Department.is_active.is_(True)).order_by(Department.name).all()
+    department_stats = []
+    for dept in departments:
+        div_ids = select(Division.id).where(Division.department_id == dept.id)
+        department_stats.append({
+            "id": str(dept.id),
+            "code": dept.code,
+            "name": dept.name,
+            "students": db.query(func.count(Student.id)).filter(Student.division_id.in_(div_ids), Student.is_active.is_(True)).scalar() or 0,
+            "faculty": db.query(func.count(Faculty.id)).join(User).filter(Faculty.department_id == dept.id, User.is_active.is_(True)).scalar() or 0,
+            "hods": db.query(func.count(HOD.id)).join(User).filter(HOD.department_id == dept.id, User.is_active.is_(True)).scalar() or 0,
+            "divisions": db.query(func.count(Division.id)).filter(Division.department_id == dept.id).scalar() or 0,
+            "subjects": db.query(func.count(Subject.id)).filter(Subject.department_id == dept.id).scalar() or 0,
+        })
+
+    recent_users = db.query(User).order_by(User.created_at.desc()).limit(6).all()
+    recent_registrations = [
+        {"id": str(u.id), "name": u.full_name, "category": u.role.value, "detail": u.email, "created_at": u.created_at}
+        for u in recent_users
+    ]
+
+    logs = db.query(AuditLog).order_by(AuditLog.occurred_at.desc()).limit(8).all()
+    actor_ids = {log.actor_user_id for log in logs if log.actor_user_id}
+    actors = {u.id: u.full_name for u in db.query(User).filter(User.id.in_(actor_ids)).all()} if actor_ids else {}
+    recent_activity = [
+        {
+            "id": str(log.id),
+            "action": log.action,
+            "resource_type": log.resource_type,
+            "actor_name": actors.get(log.actor_user_id, "System"),
+            "created_at": log.occurred_at,
+        }
+        for log in logs
+    ]
+
     return {
         "total_faculty": db.query(func.count(Faculty.id)).join(User).filter(User.is_active.is_(True)).scalar(),
         "total_hods": db.query(func.count(HOD.id)).join(User).filter(User.is_active.is_(True)).scalar(),
@@ -116,6 +151,18 @@ def admin_dashboard(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
         "total_departments": db.query(func.count(Department.id)).filter(Department.is_active.is_(True)).scalar(),
         "total_divisions": db.query(func.count(Division.id)).scalar(),
         "registered_classes": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.active.is_(True)).scalar(),
+        "academic_summary": {
+            "academic_years": db.query(func.count(AcademicYear.id)).scalar() or 0,
+            "semesters": db.query(func.count(Semester.id)).scalar() or 0,
+            "subjects": db.query(func.count(Subject.id)).scalar() or 0,
+            "assignments": db.query(func.count(FacultySubjectAssignment.id)).scalar() or 0,
+            "completed_lectures": db.query(func.count(LectureSession.id)).filter(
+                LectureSession.status.in_([LectureStatus.COMPLETED, LectureStatus.REPORT_GENERATED])
+            ).scalar() or 0,
+        },
+        "department_stats": department_stats,
+        "recent_registrations": recent_registrations[:6],
+        "recent_activity": recent_activity,
     }
 
 
@@ -160,12 +207,83 @@ def hod_dashboard(db: Db, user: User = Depends(require_roles(Role.HOD))):
     department_id = scoped_department(user, db)
     division_ids = select(Division.id).where(Division.department_id == department_id)
     department = db.get(Department, department_id)
-    return {"department": department.name if department else "",
-            "faculty": db.query(func.count(Faculty.id)).filter(Faculty.department_id == department_id).scalar() or 0,
-            "divisions": db.query(func.count(Division.id)).filter(Division.department_id == department_id).scalar() or 0,
-            "students": db.query(func.count(Student.id)).filter(Student.division_id.in_(division_ids), Student.is_active.is_(True)).scalar() or 0,
-            "weekly_lectures": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.active.is_(True), TimetableEntry.division_id.in_(division_ids)).scalar() or 0,
-            "lecture_sessions": db.query(func.count(LectureSession.id)).filter(LectureSession.division_id.in_(division_ids)).scalar() or 0}
+    today_weekday = datetime.now(CLASSROOM_TZ).weekday()
+
+    dept_reports = (
+        db.query(LectureReport)
+        .join(LectureSession, LectureSession.id == LectureReport.lecture_session_id)
+        .filter(LectureSession.division_id.in_(division_ids))
+        .all()
+    )
+    avg_att = round(sum(r.attendance_percentage for r in dept_reports) / len(dept_reports), 1) if dept_reports else None
+    eng_values = [r.average_engagement for r in dept_reports if r.average_engagement is not None]
+    avg_eng = round(sum(eng_values) / len(eng_values), 4) if eng_values else None
+
+    divisions = db.query(Division).filter(Division.department_id == department_id).order_by(Division.name).all()
+    division_stats = []
+    for div in divisions:
+        div_reports = (
+            db.query(LectureReport)
+            .join(LectureSession, LectureSession.id == LectureReport.lecture_session_id)
+            .filter(LectureSession.division_id == div.id)
+            .all()
+        )
+        division_stats.append({
+            "id": str(div.id),
+            "name": div.name,
+            "students": db.query(func.count(Student.id)).filter(Student.division_id == div.id, Student.is_active.is_(True)).scalar() or 0,
+            "weekly_lectures": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.division_id == div.id, TimetableEntry.active.is_(True)).scalar() or 0,
+            "average_attendance": round(sum(r.attendance_percentage for r in div_reports) / len(div_reports), 1) if div_reports else None,
+        })
+
+    dept_faculty = db.query(Faculty).join(User).filter(Faculty.department_id == department_id, User.is_active.is_(True)).order_by(User.full_name).all()
+    faculty_workload = []
+    for fac in dept_faculty:
+        faculty_workload.append({
+            "id": str(fac.id),
+            "full_name": fac.user.full_name,
+            "employee_id": fac.employee_id,
+            "weekly_lectures": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.faculty_id == fac.id, TimetableEntry.active.is_(True)).scalar() or 0,
+            "subjects_count": db.query(func.count(func.distinct(FacultySubjectAssignment.subject_id))).filter(FacultySubjectAssignment.faculty_id == fac.id).scalar() or 0,
+            "sessions_conducted": db.query(func.count(LectureSession.id)).filter(LectureSession.faculty_id == fac.id).scalar() or 0,
+        })
+
+    sessions = (
+        db.query(LectureSession)
+        .filter(LectureSession.division_id.in_(division_ids))
+        .order_by(LectureSession.scheduled_at.desc())
+        .limit(6)
+        .all()
+    )
+    recent_sessions = []
+    for sess in sessions:
+        subj = db.get(Subject, sess.subject_id)
+        div = db.get(Division, sess.division_id)
+        fac = db.get(Faculty, sess.faculty_id)
+        recent_sessions.append({
+            "id": str(sess.id),
+            "subject": subj.name if subj else "",
+            "division": div.name if div else "",
+            "faculty_name": fac.user.full_name if fac and fac.user else "",
+            "status": sess.status.value,
+            "scheduled_at": sess.scheduled_at,
+        })
+
+    return {
+        "department": department.name if department else "",
+        "department_code": department.code if department else "",
+        "faculty": len(dept_faculty),
+        "divisions": len(divisions),
+        "students": db.query(func.count(Student.id)).filter(Student.division_id.in_(division_ids), Student.is_active.is_(True)).scalar() or 0,
+        "weekly_lectures": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.active.is_(True), TimetableEntry.division_id.in_(division_ids)).scalar() or 0,
+        "today_lectures": db.query(func.count(TimetableEntry.id)).filter(TimetableEntry.active.is_(True), TimetableEntry.division_id.in_(division_ids), TimetableEntry.day_of_week == today_weekday).scalar() or 0,
+        "lecture_sessions": db.query(func.count(LectureSession.id)).filter(LectureSession.division_id.in_(division_ids)).scalar() or 0,
+        "average_attendance": avg_att,
+        "average_engagement": avg_eng,
+        "division_stats": division_stats,
+        "faculty_workload": faculty_workload,
+        "recent_sessions": recent_sessions,
+    }
 
 
 @router.get("/admin/faculty/{faculty_id}")
@@ -665,6 +783,104 @@ def list_timetable(db: Db, user: CurrentUser, division_id: uuid.UUID | None = No
     if day_of_week is not None:
         query = query.filter(TimetableEntry.day_of_week == day_of_week)
     return query.order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
+
+
+@router.get("/faculty/dashboard")
+def get_faculty_dashboard(db: Db, user: CurrentUser):
+    if user.role not in (Role.FACULTY, Role.HOD):
+        raise HTTPException(403, "Faculty or HOD role required")
+
+    timetable_items = faculty_timetable(db, user)
+    today_weekday = datetime.now(CLASSROOM_TZ).weekday()
+    today_lectures = sum(1 for item in timetable_items if item["day_of_week"] == today_weekday)
+    division_ids = sorted({uuid.UUID(str(item["division_id"])) for item in timetable_items})
+    total_assigned_students = (
+        db.query(func.count(Student.id)).filter(Student.division_id.in_(division_ids), Student.is_active.is_(True)).scalar() or 0
+        if division_ids
+        else 0
+    )
+
+    session_query = db.query(LectureSession)
+    if user.role == Role.FACULTY:
+        profile = faculty_profile(db, user)
+        session_query = session_query.filter(LectureSession.faculty_id == profile.id)
+    else:
+        dept_id = scoped_department(user, db)
+        dept_divs = select(Division.id).where(Division.department_id == dept_id)
+        session_query = session_query.filter(LectureSession.division_id.in_(dept_divs))
+
+    completed_sessions = (
+        session_query.filter(LectureSession.status.in_([LectureStatus.COMPLETED, LectureStatus.REPORT_GENERATED]))
+        .order_by(LectureSession.scheduled_at.desc())
+        .all()
+    )
+    session_ids = [s.id for s in completed_sessions]
+    reports = (
+        db.query(LectureReport).filter(LectureReport.lecture_session_id.in_(session_ids)).all()
+        if session_ids
+        else []
+    )
+    report_by_session = {r.lecture_session_id: r for r in reports}
+
+    avg_att = round(sum(r.attendance_percentage for r in reports) / len(reports), 1) if reports else None
+    eng_scores = [r.average_engagement for r in reports if r.average_engagement is not None]
+    avg_eng = round(sum(eng_scores) / len(eng_scores), 4) if eng_scores else None
+
+    trend = []
+    for s in reversed(completed_sessions[:8]):
+        rep = report_by_session.get(s.id)
+        if not rep:
+            continue
+        subj = db.get(Subject, s.subject_id)
+        div = db.get(Division, s.division_id)
+        trend.append({
+            "date": s.scheduled_at.strftime("%d %b"),
+            "subject": subj.name if subj else "",
+            "division": div.name if div else "",
+            "attendance_percentage": round(rep.attendance_percentage, 1),
+            "engagement_score": round(rep.average_engagement * 100, 1) if rep.average_engagement is not None else None,
+        })
+
+    div_counts: dict[str, dict] = {}
+    for item in timetable_items:
+        did = str(item["division_id"])
+        if did not in div_counts:
+            div_counts[did] = {
+                "division_id": did,
+                "division_name": item["division_name"],
+                "weekly_lectures": 0,
+                "students": db.query(func.count(Student.id)).filter(Student.division_id == uuid.UUID(did), Student.is_active.is_(True)).scalar() or 0,
+            }
+        div_counts[did]["weekly_lectures"] += 1
+
+    recent_sessions = []
+    for s in session_query.order_by(LectureSession.scheduled_at.desc()).limit(5).all():
+        subj = db.get(Subject, s.subject_id)
+        div = db.get(Division, s.division_id)
+        rep = report_by_session.get(s.id)
+        recent_sessions.append({
+            "id": str(s.id),
+            "subject": subj.name if subj else "",
+            "division": div.name if div else "",
+            "topic": s.topic,
+            "status": s.status.value,
+            "scheduled_at": s.scheduled_at,
+            "attendance_percentage": rep.attendance_percentage if rep else None,
+            "average_engagement": rep.average_engagement if rep else None,
+        })
+
+    return {
+        "today_lectures": today_lectures,
+        "weekly_lectures": len(timetable_items),
+        "total_lectures_conducted": len(completed_sessions),
+        "assigned_divisions": len(division_ids),
+        "total_assigned_students": total_assigned_students,
+        "average_attendance": avg_att,
+        "average_engagement": avg_eng,
+        "attendance_trend": trend,
+        "division_distribution": list(div_counts.values()),
+        "recent_sessions": recent_sessions,
+    }
 
 
 @router.get("/faculty/timetable")
