@@ -137,10 +137,12 @@ class StudentCreate(BaseModel):
     enrollment_number: str = Field(min_length=1, max_length=60)
     roll_number: str = Field(min_length=1, max_length=30)
     division_id: uuid.UUID
+    batch_id: uuid.UUID | None = None
     email: EmailStr | None = None
     contact_number: str | None = Field(default=None, max_length=40)
     date_of_birth: date | None = None
     profile_photo_url: str | None = Field(default=None, max_length=500)
+    consent_given: bool | None = None
 
 
 class StudentUpdate(BaseModel):
@@ -148,6 +150,7 @@ class StudentUpdate(BaseModel):
     enrollment_number: str | None = Field(default=None, min_length=1, max_length=60)
     roll_number: str | None = Field(default=None, min_length=1, max_length=30)
     division_id: uuid.UUID | None = None
+    batch_id: uuid.UUID | None = None
     email: EmailStr | None = None
     contact_number: str | None = Field(default=None, max_length=40)
     date_of_birth: date | None = None
@@ -161,12 +164,29 @@ class StudentOutput(ORMModel):
     enrollment_number: str
     roll_number: str
     division_id: uuid.UUID
+    division_name: str | None = None
+    batch_id: uuid.UUID | None = None
+    batch_name: str | None = None
+    department_id: uuid.UUID | None = None
+    department_code: str | None = None
+    department_name: str | None = None
+    academic_year_id: uuid.UUID | None = None
+    academic_year_label: str | None = None
+    semester_id: uuid.UUID | None = None
+    semester_number: int | None = None
+    semester_name: str | None = None
     email: EmailStr | None
     contact_number: str | None
     date_of_birth: date | None
     profile_photo_url: str | None
     is_active: bool
     face_enrollment_status: str = "not_enrolled"
+    consent_given: bool | None = None
+    consent_recorded_at: datetime | None = None
+    face_enrolled_at: datetime | None = None
+    face_sample_count: int | None = None
+    face_quality_score: float | None = None
+    face_model_version: str | None = None
 
 
 class HODStudentOutput(ORMModel):
@@ -175,6 +195,17 @@ class HODStudentOutput(ORMModel):
     enrollment_number: str
     roll_number: str
     division_id: uuid.UUID
+    division_name: str | None = None
+    batch_id: uuid.UUID | None = None
+    batch_name: str | None = None
+    department_id: uuid.UUID | None = None
+    department_code: str | None = None
+    department_name: str | None = None
+    academic_year_id: uuid.UUID | None = None
+    academic_year_label: str | None = None
+    semester_id: uuid.UUID | None = None
+    semester_number: int | None = None
+    semester_name: str | None = None
     email: EmailStr | None
     contact_number: str | None
     date_of_birth: date | None
@@ -184,6 +215,54 @@ class HODStudentOutput(ORMModel):
 
 class FaceConsentInput(BaseModel):
     consent_given: bool
+
+
+class FaceValidateInput(BaseModel):
+    image: str = Field(min_length=1)
+
+
+class FaceValidateOutput(BaseModel):
+    face_detected: bool
+    face_count: int
+    quality_ok: bool
+    status_code: str
+    message: str
+    quality_score: float
+    brightness: float | None = None
+    sharpness: float | None = None
+    face_size_px: int | None = None
+    detection_confidence: float | None = None
+    bbox: list[int] | None = None
+
+
+class FaceEnrollInput(BaseModel):
+    consent_given: bool
+    frames: list[str] = Field(min_length=1, max_length=5)
+
+
+class FaceStatusOutput(BaseModel):
+    student_id: uuid.UUID
+    enrollment_number: str
+    face_enrollment_status: str
+    consent_given: bool | None = None
+    consent_recorded_at: datetime | None = None
+    enrolled_at: datetime | None = None
+    updated_at: datetime | None = None
+    sample_count: int | None = None
+    quality_score: float | None = None
+    model_version: str | None = None
+    has_active_embedding: bool = False
+
+
+class DivisionIdentifyInput(BaseModel):
+    division_id: uuid.UUID
+    batch_id: uuid.UUID | None = None
+    image: str = Field(min_length=1)
+
+
+class ClassroomRecognizeInput(BaseModel):
+    frames: list[str] = Field(min_length=1, max_length=10)
+    min_confirmations: int = Field(default=2, ge=1, le=5)
 
 
 class UserOutput(ORMModel):
@@ -317,8 +396,13 @@ class TimetableOutput(ORMModel):
 
 class LectureStartInput(BaseModel):
     timetable_entry_id: uuid.UUID
-    scheduled_date: date
+    scheduled_date: date | None = None
     topic: str | None = Field(default=None, max_length=240)
+    mode: str | None = Field(default=None, pattern="^(testing|scheduled)$")
+
+
+class LiveFrameAnalyzeInput(BaseModel):
+    image: str = Field(min_length=1)
 
 
 class VisionObservationInput(BaseModel):

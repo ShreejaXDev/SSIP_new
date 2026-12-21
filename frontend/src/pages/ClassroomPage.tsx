@@ -1,5 +1,18 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Camera, CheckCircle2, Clock, Radio, Users } from 'lucide-react'
+import {
+  Activity,
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  Clock,
+  FlaskConical,
+  History,
+  Play,
+  Radio,
+  ShieldAlert,
+  Square,
+  Users,
+} from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Card, Field, Notice, primaryButton, secondaryButton } from '../components/FormBits'
@@ -8,21 +21,32 @@ import { useAuth } from '../contexts/AuthContext'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
 import { queryKeys } from '../services/queries'
-import { useTimetable } from './FacultyDashboardPage'
+import { useSessionPolicy, useTimetable } from './FacultyDashboardPage'
 
 type LectureSession = {
   id: string
   timetable_entry_id: string
+  faculty_id?: string | null
+  faculty_name?: string | null
   subject_id: string
+  subject_code?: string | null
   subject_name: string
   division_id: string
   division_name: string
+  batch?: string | null
+  room?: string | null
   scheduled_at: string
+  scheduled_day_of_week?: number | null
+  scheduled_starts_at?: string | null
+  scheduled_ends_at?: string | null
   started_at: string | null
   ended_at: string | null
+  duration_seconds?: number
   status: string
+  session_type?: 'testing' | 'scheduled'
   topic: string | null
 }
+
 type AttendanceStudent = {
   student_id: string
   student_name: string
@@ -32,6 +56,7 @@ type AttendanceStudent = {
   recognition_status: string
   status: string
 }
+
 type Attendance = {
   lecture_session_id: string
   status: string
@@ -44,9 +69,108 @@ type Attendance = {
   students: AttendanceStudent[]
 }
 
+type RecognizedTestingStudent = {
+  student_id: string
+  enrollment_number: string
+  roll_number: string
+  full_name: string
+  division_name: string
+  batch_name: string | null
+  detections: number
+  best_confidence: number | null
+  latest_confidence: number | null
+  first_seen_at: string | null
+  last_seen_at: string | null
+}
+
+type TestingSummary = {
+  id: string
+  timetable_entry_id: string
+  faculty_name: string | null
+  subject_id: string
+  subject_code: string | null
+  subject_name: string
+  division_id: string
+  division_name: string
+  batch: string | null
+  room: string | null
+  session_type: string
+  status: string
+  topic: string | null
+  scheduled_day_of_week: number | null
+  scheduled_starts_at: string | null
+  scheduled_ends_at: string | null
+  started_at: string | null
+  ended_at: string | null
+  duration_seconds: number
+  enrolled_students_count: number
+  recognized_students_count: number
+  recognized_students: RecognizedTestingStudent[]
+  unknown_faces_count: number
+  uncertain_faces_count: number
+  total_events: number
+  engagement_status: {
+    configured: boolean
+    status: string
+    category: string
+    confidence: number | null
+    message: string
+  }
+}
+
+type FrameDetection = {
+  status: 'matched' | 'recognized' | 'uncertain' | 'unknown'
+  label: string
+  confidence: number | null
+  runner_up_gap: number | null
+  bbox: [number, number, number, number] | null
+  message: string
+  student: {
+    student_id: string
+    enrollment_number: string
+    roll_number: string
+    full_name: string
+    division_name: string
+    batch_name: string | null
+  } | null
+  engagement_category: string
+  engagement_confidence: number | null
+}
+
+type FrameAnalysisResponse = {
+  session_id: string
+  session_type: string
+  frame_width: number
+  frame_height: number
+  faces_detected: number
+  enrolled_gallery_size: number
+  detections: FrameDetection[]
+  engagement: {
+    configured: boolean
+    status: string
+    category: string
+    confidence: number | null
+    message: string
+  }
+  testing_summary: TestingSummary
+}
+
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+
 function secondsRemaining(startedAt: string | null, now: number) {
   if (!startedAt) return 300
   return Math.max(0, Math.ceil((Date.parse(startedAt) + 5 * 60_000 - now) / 1000))
+}
+
+function formatDuration(totalSeconds: number) {
+  const safe = Math.max(0, Math.floor(totalSeconds))
+  const hours = Math.floor(safe / 3600)
+  const mins = Math.floor((safe % 3600) / 60)
+  const secs = safe % 60
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
 function localDateString() {
@@ -90,21 +214,60 @@ function AttendanceCountdown({
   )
 }
 
+function LiveElapsedTimer({
+  startedAt,
+  endedAt,
+  fallbackSeconds = 0,
+}: {
+  startedAt: string | null
+  endedAt: string | null
+  fallbackSeconds?: number
+}) {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!startedAt || endedAt) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [startedAt, endedAt])
+
+  const elapsed = useMemo(() => {
+    if (!startedAt) return fallbackSeconds
+    const startMs = Date.parse(startedAt)
+    const endMs = endedAt ? Date.parse(endedAt) : now
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) return fallbackSeconds
+    return Math.max(0, Math.floor((endMs - startMs) / 1000))
+  }, [startedAt, endedAt, now, fallbackSeconds])
+
+  return (
+    <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-amber-900">
+      <Clock className="size-4" />
+      <span className="font-mono text-lg font-extrabold tabular-nums">{formatDuration(elapsed)}</span>
+    </div>
+  )
+}
+
 export default function ClassroomPage() {
   const { entryId } = useParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { user } = useAuth()
+  const policy = useSessionPolicy()
   const base = user?.role === 'hod' ? '/hod' : '/faculty'
+
   const videoRef = useRef<HTMLVideoElement>(null)
+  const overlayRef = useRef<HTMLCanvasElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const finalizedAutomatically = useRef('')
+  const analyzingRef = useRef(false)
 
   const { items: timetableItems, loading: timetableLoading, error: timetableError } = useTimetable()
   const entry = useMemo(() => timetableItems.find((item) => item.id === entryId) ?? null, [timetableItems, entryId])
 
   const [session, setSession] = useState<LectureSession | null>(null)
   const [attendance, setAttendance] = useState<Attendance | null>(null)
+  const [testingSummary, setTestingSummary] = useState<TestingSummary | null>(null)
+  const [lastAnalysis, setLastAnalysis] = useState<FrameAnalysisResponse | null>(null)
   const [topic, setTopic] = useState('')
   const [canFinalize, setCanFinalize] = useState(false)
   const [sessionLoading, setSessionLoading] = useState(true)
@@ -112,17 +275,31 @@ export default function ClassroomPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [cameraError, setCameraError] = useState('')
+  const [cameraConnected, setCameraConnected] = useState(false)
   const [confirmEndOpen, setConfirmEndOpen] = useState(false)
+  const [scanningFaces, setScanningFaces] = useState(false)
+  const [autoAnalyze, setAutoAnalyze] = useState(true)
+  const [recognitionNote, setRecognitionNote] = useState('')
 
-  const cameraActive =
-    !!session && ['attendance_collection', 'attendance_finalized', 'engagement_monitoring'].includes(session.status)
+  const isTestingSession = session?.session_type === 'testing'
   const terminal = !!session && ['report_generated', 'completed', 'interrupted'].includes(session.status)
+  const cameraActive =
+    !!session &&
+    !terminal &&
+    ['attendance_collection', 'attendance_finalized', 'engagement_monitoring'].includes(session.status)
   const loading = timetableLoading || sessionLoading
 
   const refreshSession = useCallback(async (id: string) => {
-    const { data } = await api.get<{ session: LectureSession; attendance: Attendance }>(`/faculty/lectures/${id}`)
+    const { data } = await api.get<{
+      session: LectureSession
+      attendance: Attendance | null
+      testing_summary?: TestingSummary | null
+    }>(`/faculty/lectures/${id}`)
     setSession(data.session)
     setAttendance(data.attendance)
+    if (data.testing_summary !== undefined) {
+      setTestingSummary(data.testing_summary)
+    }
   }, [])
 
   const invalidateSummaries = useCallback(() => {
@@ -130,6 +307,7 @@ export default function ClassroomPage() {
       queryClient.invalidateQueries({ queryKey: queryKeys.facultyDashboard }),
       queryClient.invalidateQueries({ queryKey: queryKeys.hodDashboard }),
       queryClient.invalidateQueries({ queryKey: ['faculty', 'history'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.testingSessions }),
       queryClient.invalidateQueries({ queryKey: queryKeys.facultyReports }),
       queryClient.invalidateQueries({ queryKey: queryKeys.adminDashboard }),
     ])
@@ -147,13 +325,18 @@ export default function ClassroomPage() {
     setError('')
     const today = localDateString()
     api
-      .get<{ session: LectureSession; attendance: Attendance }>(`/faculty/timetable/${entry.id}/session`, {
+      .get<{
+        session: LectureSession
+        attendance: Attendance | null
+        testing_summary?: TestingSummary | null
+      }>(`/faculty/timetable/${entry.id}/session`, {
         params: { scheduled_date: today },
       })
       .then((existing) => {
         if (alive) {
           setSession(existing.data.session)
           setAttendance(existing.data.attendance)
+          setTestingSummary(existing.data.testing_summary ?? null)
         }
       })
       .catch((reason) => {
@@ -186,15 +369,28 @@ export default function ClassroomPage() {
     return () => window.clearInterval(poll)
   }, [session?.id, terminal, refreshSession])
 
+  const stopCameraTracks = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop())
+    streamRef.current = null
+    setCameraConnected(false)
+  }, [])
+
   useEffect(() => {
-    if (!cameraActive) return
+    if (!cameraActive) {
+      stopCameraTracks()
+      return
+    }
     let alive = true
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('This browser does not provide camera access. You can still use manual attendance.')
+      setCameraError('This browser does not provide camera access.')
+      setCameraConnected(false)
       return
     }
     navigator.mediaDevices
-      .getUserMedia({ video: { facingMode: 'user' }, audio: false })
+      .getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 540 } },
+        audio: false,
+      })
       .then((stream) => {
         if (!alive) {
           stream.getTracks().forEach((track) => track.stop())
@@ -203,16 +399,60 @@ export default function ClassroomPage() {
         streamRef.current = stream
         if (videoRef.current) videoRef.current.srcObject = stream
         setCameraError('')
+        setCameraConnected(true)
       })
-      .catch(() => setCameraError('Camera access was unavailable. Manual attendance is still available.'))
+      .catch(() => {
+        setCameraConnected(false)
+        setCameraError('Camera access was denied or unavailable. Allow webcam permission and reload to stream live video.')
+      })
     return () => {
       alive = false
-      streamRef.current?.getTracks().forEach((track) => track.stop())
-      streamRef.current = null
+      stopCameraTracks()
     }
-  }, [cameraActive, session?.id])
+  }, [cameraActive, session?.id, stopCameraTracks])
 
-  const startable =
+  // Draw real detection boxes over the live preview when testing analysis updates
+  useEffect(() => {
+    const canvas = overlayRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    if (!isTestingSession || !cameraActive || !lastAnalysis || !lastAnalysis.detections.length) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      return
+    }
+    const w = lastAnalysis.frame_width || 640
+    const h = lastAnalysis.frame_height || 360
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w
+      canvas.height = h
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    for (const det of lastAnalysis.detections) {
+      if (!det.bbox) continue
+      const [bx, by, bw, bh] = det.bbox
+      const isMatched = det.status === 'matched' || det.status === 'recognized'
+      const stroke =
+        isMatched ? '#10B981' : det.status === 'uncertain' ? '#F59E0B' : '#F43F5E'
+      ctx.strokeStyle = stroke
+      ctx.lineWidth = 2.5
+      ctx.strokeRect(bx, by, bw, bh)
+
+      const tag =
+        isMatched && det.confidence != null
+          ? `${det.label} (${Math.round(det.confidence * 100)}%)`
+          : det.label
+      ctx.font = '600 12px Inter, system-ui, sans-serif'
+      const textWidth = ctx.measureText(tag).width
+      const boxY = Math.max(0, by - 22)
+      ctx.fillStyle = stroke
+      ctx.fillRect(bx, boxY, textWidth + 12, 20)
+      ctx.fillStyle = '#FFFFFF'
+      ctx.fillText(tag, bx + 6, boxY + 14)
+    }
+  }, [isTestingSession, cameraActive, lastAnalysis])
+
+  const startableInSlot =
     !!entry &&
     entry.day_of_week === (new Date().getDay() + 6) % 7 &&
     (() => {
@@ -223,12 +463,55 @@ export default function ClassroomPage() {
       return nowMinutes >= start[0] * 60 + start[1] - 15 && nowMinutes <= end[0] * 60 + end[1]
     })()
 
+  const canStart = !!entry && (policy.testing_mode || startableInSlot)
+
+  const analyzeTestingFrame = useCallback(async () => {
+    if (!session || session.session_type !== 'testing' || terminal) return
+    if (!videoRef.current || videoRef.current.readyState < 2 || analyzingRef.current) return
+    analyzingRef.current = true
+    setScanningFaces(true)
+    try {
+      const video = videoRef.current
+      const canvas = document.createElement('canvas')
+      const w = Math.min(640, video.videoWidth || 640)
+      const h = Math.round(((video.videoHeight || 480) / (video.videoWidth || 640)) * w)
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(video, 0, 0, w, h)
+      const image = canvas.toDataURL('image/jpeg', 0.88)
+      const { data } = await api.post<FrameAnalysisResponse>(`/faculty/lectures/${session.id}/analyze-frame`, {
+        image,
+      })
+      setLastAnalysis(data)
+      setTestingSummary(data.testing_summary)
+      setError('')
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      analyzingRef.current = false
+      setScanningFaces(false)
+    }
+  }, [session, terminal])
+
+  useEffect(() => {
+    if (!isTestingSession || !cameraActive || !cameraConnected || !autoAnalyze || terminal) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      void analyzeTestingFrame()
+    }, 1800)
+    return () => window.clearInterval(timer)
+  }, [isTestingSession, cameraActive, cameraConnected, autoAnalyze, terminal, analyzeTestingFrame])
+
   async function startLecture(event: FormEvent) {
     event.preventDefault()
     if (!entry) return
     setBusy(true)
     setError('')
     setNotice('')
+    setLastAnalysis(null)
+    setRecognitionNote('')
     try {
       const { data } = await api.post<LectureSession>('/faculty/lectures', {
         timetable_entry_id: entry.id,
@@ -239,6 +522,33 @@ export default function ClassroomPage() {
       setTopic('')
       await refreshSession(data.id)
       invalidateSummaries()
+      if (data.session_type === 'testing') {
+        setNotice(
+          'Testing Session started. Official attendance records and academic analytics remain completely isolated.',
+        )
+      }
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function stopTestingSession() {
+    if (!session) return
+    setBusy(true)
+    setError('')
+    try {
+      stopCameraTracks()
+      const { data } = await api.post<{
+        session: LectureSession
+        testing_summary: TestingSummary
+        message?: string
+      }>(`/faculty/lectures/${session.id}/stop-testing`)
+      setSession(data.session)
+      setTestingSummary(data.testing_summary)
+      invalidateSummaries()
+      setNotice(data.message ?? 'Testing Session stopped and results saved separately.')
     } catch (reason) {
       setError(errorMessage(reason))
     } finally {
@@ -283,11 +593,69 @@ export default function ClassroomPage() {
   )
 
   const handleTimerExpire = useCallback(() => {
-    if (session?.status === 'attendance_collection' && finalizedAutomatically.current !== session.id) {
+    if (
+      session?.session_type !== 'testing' &&
+      session?.status === 'attendance_collection' &&
+      finalizedAutomatically.current !== session.id
+    ) {
       finalizedAutomatically.current = session.id
       void finalizeAttendance(true)
     }
-  }, [session?.id, session?.status, finalizeAttendance])
+  }, [session?.id, session?.session_type, session?.status, finalizeAttendance])
+
+  async function scanAttendanceFromCamera() {
+    if (!session || !videoRef.current || videoRef.current.readyState < 2) {
+      setError('Start or allow the classroom camera before scanning faces.')
+      return
+    }
+    setScanningFaces(true)
+    setError('')
+    setRecognitionNote('')
+    try {
+      const video = videoRef.current
+      const canvas = document.createElement('canvas')
+      const w = Math.min(640, video.videoWidth || 640)
+      const h = Math.round(((video.videoHeight || 480) / (video.videoWidth || 640)) * w)
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Canvas unavailable')
+      ctx.drawImage(video, 0, 0, w, h)
+      const frame1 = canvas.toDataURL('image/jpeg', 0.9)
+      await new Promise((resolve) => window.setTimeout(resolve, 350))
+      ctx.drawImage(video, 0, 0, w, h)
+      const frame2 = canvas.toDataURL('image/jpeg', 0.9)
+
+      const { data } = await api.post<{
+        total_faces_detected: number
+        confirmed_students: { full_name: string; enrollment_number: string }[]
+        pending_manual_verification: { full_name: string; enrollment_number: string }[]
+        uncertain_detections: number
+        unknown_detections: number
+        attendance: Attendance
+      }>(`/faculty/lectures/${session.id}/recognize-attendance`, {
+        frames: [frame1, frame2],
+        min_confirmations: 2,
+      })
+      setAttendance(data.attendance)
+      const parts: string[] = []
+      if (data.confirmed_students.length) {
+        parts.push(
+          `Confirmed: ${data.confirmed_students.map((s) => `${s.full_name} (${s.enrollment_number})`).join(', ')}`,
+        )
+      }
+      if (data.pending_manual_verification.length) {
+        parts.push(`Verify manually: ${data.pending_manual_verification.map((s) => s.full_name).join(', ')}`)
+      }
+      if (data.uncertain_detections > 0) parts.push(`${data.uncertain_detections} low-confidence face(s) skipped`)
+      if (data.unknown_detections > 0) parts.push(`${data.unknown_detections} unknown face(s)`)
+      setRecognitionNote(parts.length ? parts.join(' · ') : 'No faces detected in the captured classroom frames.')
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setScanningFaces(false)
+    }
+  }
 
   async function endLecture() {
     if (!session) return
@@ -313,18 +681,41 @@ export default function ClassroomPage() {
     }
   }
 
+  const faceDetectionStatus = useMemo(() => {
+    if (!cameraActive || !cameraConnected) return 'Camera paused'
+    if (!lastAnalysis) return 'Waiting for frame analysis'
+    if (lastAnalysis.faces_detected === 0) return 'No face detected'
+    return `${lastAnalysis.faces_detected} face${lastAnalysis.faces_detected === 1 ? '' : 's'} detected`
+  }, [cameraActive, cameraConnected, lastAnalysis])
+
+  const engagementDisplay = lastAnalysis?.engagement ?? testingSummary?.engagement_status ?? null
+
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Live Classroom Session"
+        eyebrow="Live Classroom Analysis"
         eyebrowIcon={Radio}
-        title={entry ? `${entry.subject_name} · Div ${entry.division_name}` : 'Live Classroom'}
-        detail="Manage the 5-minute attendance window, live camera preview, and manual attendance verification."
+        title={
+          entry
+            ? `${entry.subject_code ? `${entry.subject_code} · ` : ''}${entry.subject_name} · Div ${entry.division_name}${entry.batch ? ` (${entry.batch})` : ''}`
+            : 'Live Classroom'
+        }
+        detail={
+          isTestingSession
+            ? 'Testing Session active: real-time camera, student recognition, and engagement status without altering official attendance.'
+            : 'Open your live webcam stream, verify student face recognition, and inspect engagement telemetry.'
+        }
         actions={
-          <button type="button" className={secondaryButton} onClick={() => navigate(`${base}/timetable`)}>
-            <ArrowLeft className="size-4" />
-            Back to Timetable
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={secondaryButton} onClick={() => navigate(`${base}/history`)}>
+              <History className="size-4" />
+              Session History
+            </button>
+            <button type="button" className={secondaryButton} onClick={() => navigate(`${base}/timetable`)}>
+              <ArrowLeft className="size-4" />
+              Back to Timetable
+            </button>
+          </div>
         }
       />
 
@@ -338,23 +729,41 @@ export default function ClassroomPage() {
           <>
             <div className="grid gap-4 md:grid-cols-3">
               <Card>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Division</p>
-                <p className="mt-1.5 text-lg font-bold text-[#1E293B]">Division {entry.division_name}</p>
-                <p className="mt-0.5 text-xs text-[#64748B]">{entry.academic_year}</p>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Division & Batch</p>
+                <p className="mt-1.5 text-lg font-bold text-[#1E293B]">
+                  Division {entry.division_name}
+                  {entry.batch ? ` · Batch ${entry.batch}` : ''}
+                </p>
+                <p className="mt-0.5 text-xs text-[#64748B]">
+                  {entry.academic_year}
+                  {entry.faculty_name || session?.faculty_name ? ` · ${session?.faculty_name ?? entry.faculty_name}` : ''}
+                </p>
               </Card>
               <Card>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Subject</p>
-                <p className="mt-1.5 text-lg font-bold text-[#1E293B]">{entry.subject_name}</p>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Subject & Schedule</p>
+                <p className="mt-1.5 text-lg font-bold text-[#1E293B]">
+                  {entry.subject_code ? `${entry.subject_code} · ` : ''}
+                  {entry.subject_name}
+                </p>
                 <p className="mt-0.5 text-xs text-[#64748B]">
-                  {entry.starts_at.slice(0, 5)} – {entry.ends_at.slice(0, 5)}
+                  {WEEKDAYS[entry.day_of_week] ?? 'Day'} · {entry.starts_at.slice(0, 5)}–{entry.ends_at.slice(0, 5)}
                   {entry.room ? ` · Room ${entry.room}` : ''}
                 </p>
               </Card>
               <Card>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Session Status</p>
-                <div className="mt-2">
-                  <StatusBadge tone={statusToneFor(session?.status ?? 'scheduled')} dot>
-                    {(session?.status ?? 'scheduled').replaceAll('_', ' ')}
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Session Mode & Status</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  {session ? (
+                    <StatusBadge tone={isTestingSession ? 'gold' : 'maroon'} dot>
+                      {isTestingSession ? 'Testing Session' : 'Scheduled Session'}
+                    </StatusBadge>
+                  ) : (
+                    <StatusBadge tone={policy.testing_mode ? 'gold' : 'slate'} dot>
+                      {policy.testing_mode ? 'Testing Mode · Anytime' : 'Production Policy'}
+                    </StatusBadge>
+                  )}
+                  <StatusBadge tone={statusToneFor(session?.status ?? 'scheduled')}>
+                    {(session?.status ?? 'ready').replaceAll('_', ' ')}
                   </StatusBadge>
                 </div>
               </Card>
@@ -362,32 +771,330 @@ export default function ClassroomPage() {
 
             {!session && (
               <Card>
-                <h2 className="text-base font-bold text-[#1E293B]">Start Lecture Session</h2>
-                <p className="mt-1 text-sm text-[#64748B]">
-                  Scheduled {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][entry.day_of_week]} ·{' '}
-                  {entry.starts_at.slice(0, 5)}–{entry.ends_at.slice(0, 5)}
-                </p>
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-base font-bold text-[#1E293B]">Start Live Class Analysis</h2>
+                    <p className="mt-1 text-sm text-[#64748B]">
+                      Reference schedule: {WEEKDAYS[entry.day_of_week]} · {entry.starts_at.slice(0, 5)}–
+                      {entry.ends_at.slice(0, 5)}
+                      {entry.room ? ` · Room ${entry.room}` : ''}
+                    </p>
+                  </div>
+                  {policy.testing_mode && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
+                      <FlaskConical className="size-3.5" />
+                      Testing Mode Enabled
+                    </span>
+                  )}
+                </div>
+
+                {policy.testing_mode && !startableInSlot && (
+                  <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-5 text-amber-900">
+                    Starting outside the scheduled slot classifies this run as a <strong>Testing Session</strong>. Your
+                    live camera, face recognition, and engagement pipeline run normally, while official attendance and
+                    academic analytics stay untouched.
+                  </div>
+                )}
+
                 <form onSubmit={startLecture} className="mt-4 flex flex-wrap items-end gap-3">
                   <Field
-                    label="Lecture topic (optional)"
+                    label="Lecture / Test Topic (optional)"
                     value={topic}
                     onChange={(event) => setTopic(event.target.value)}
-                    placeholder="e.g., Normalization & Functional Dependencies"
+                    placeholder="e.g., Camera & Face Recognition Verification"
                     className="min-w-64 flex-1"
                   />
-                  <button className={primaryButton} disabled={!startable || busy}>
-                    {busy ? 'Starting…' : 'Start Attendance Phase'}
+                  <button type="submit" className={primaryButton} disabled={!canStart || busy}>
+                    <Play className="size-4" />
+                    {busy ? 'Starting…' : 'Start Live Analysis'}
                   </button>
                 </form>
-                {!startable && (
+
+                {!policy.testing_mode && !startableInSlot && (
                   <p className="mt-3 text-xs text-[#64748B]">
-                    This lecture can be started on its scheduled weekday, from 15 minutes before its start until the scheduled end.
+                    Production policy is active: this lecture can only start within its scheduled slot window.
                   </p>
                 )}
               </Card>
             )}
 
-            {session && (
+            {session && isTestingSession && (
+              <>
+                <Card>
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] pb-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge tone="gold" dot>
+                          Testing Session
+                        </StatusBadge>
+                        <StatusBadge tone={statusToneFor(session.status)}>
+                          {session.status.replaceAll('_', ' ')}
+                        </StatusBadge>
+                        <span className="text-xs text-[#64748B]">
+                          Started {session.started_at ? new Date(session.started_at).toLocaleString() : '—'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#64748B]">
+                        Original slot: {WEEKDAYS[entry.day_of_week]} {entry.starts_at.slice(0, 5)}–
+                        {entry.ends_at.slice(0, 5)} · Results saved strictly to Testing Session History (never mixed
+                        with official attendance).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <LiveElapsedTimer
+                        startedAt={session.started_at}
+                        endedAt={session.ended_at}
+                        fallbackSeconds={testingSummary?.duration_seconds ?? 0}
+                      />
+                      {!terminal ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-2 rounded-xl bg-rose-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-800 disabled:opacity-50 cursor-pointer"
+                          disabled={busy}
+                          onClick={() => void stopTestingSession()}
+                        >
+                          <Square className="size-4 fill-current" />
+                          {busy ? 'Saving…' : 'Stop Live Analysis'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={primaryButton}
+                          onClick={() => {
+                            setSession(null)
+                            setTestingSummary(null)
+                            setLastAnalysis(null)
+                            setNotice('')
+                          }}
+                        >
+                          <Play className="size-4" />
+                          New Testing Run
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3.5 py-2.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Camera Connection</p>
+                      <p className="mt-1 text-sm font-semibold text-[#1E293B]">
+                        {terminal
+                          ? 'Stopped'
+                          : cameraError
+                            ? 'Permission / Device Error'
+                            : cameraConnected
+                              ? 'Connected (Live)'
+                              : 'Connecting…'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3.5 py-2.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Face Detection</p>
+                      <p className="mt-1 text-sm font-semibold text-[#1E293B]">{faceDetectionStatus}</p>
+                    </div>
+                    <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3.5 py-2.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                        Student Recognition
+                      </p>
+                      <p className="mt-1 text-sm font-semibold text-[#1E293B]">
+                        {testingSummary?.recognized_students_count ?? 0} identified ·{' '}
+                        {testingSummary?.unknown_faces_count ?? 0} unknown
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3.5 py-2.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                        Engagement Analysis
+                      </p>
+                      <p className="mt-1 text-sm font-semibold text-[#1E293B] capitalize">
+                        {engagementDisplay ? engagementDisplay.category.replaceAll('_', ' ') : 'Pending'}
+                        {engagementDisplay?.confidence != null
+                          ? ` (${Math.round(engagementDisplay.confidence * 100)}%)`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                </Card>
+
+                <div className="grid items-start gap-5 xl:grid-cols-[1.05fr_.95fr]">
+                  <Card>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="rounded-xl border border-[#F8C8D1] bg-[#FDF2F4] p-2 text-[#800020]">
+                          <Camera className="size-4" />
+                        </div>
+                        <div>
+                          <h2 className="text-base font-bold text-[#1E293B]">Live Camera & Recognition Overlay</h2>
+                          <p className="text-xs text-[#64748B]">
+                            Matching against {lastAnalysis?.enrolled_gallery_size ?? testingSummary?.enrolled_students_count ?? 0}{' '}
+                            enrolled gallery student(s) in Div {entry.division_name}
+                          </p>
+                        </div>
+                      </div>
+                      {!terminal && (
+                        <div className="flex items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={autoAnalyze}
+                              onChange={(e) => setAutoAnalyze(e.target.checked)}
+                              className="rounded border-[#CBD5E1] text-[#800020]"
+                            />
+                            Auto-scan (1.8s)
+                          </label>
+                          <button
+                            type="button"
+                            className={secondaryButton}
+                            disabled={!cameraConnected || scanningFaces || busy}
+                            onClick={() => void analyzeTestingFrame()}
+                          >
+                            <Camera className="size-3.5" />
+                            {scanningFaces ? 'Analyzing…' : 'Scan Frame'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="relative mt-4 overflow-hidden rounded-xl bg-slate-900">
+                      {cameraActive ? (
+                        <>
+                          <video ref={videoRef} autoPlay muted playsInline className="aspect-video w-full object-cover" />
+                          <canvas
+                            ref={overlayRef}
+                            className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                          />
+                        </>
+                      ) : (
+                        <div className="grid aspect-video place-items-center text-sm text-slate-300">
+                          Testing Session camera stream stopped.
+                        </div>
+                      )}
+                    </div>
+
+                    {cameraError && (
+                      <div className="mt-3">
+                        <Notice tone="error">{cameraError}</Notice>
+                      </div>
+                    )}
+
+                    <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#64748B]">
+                          <Activity className="size-3.5 text-[#800020]" />
+                          Engagement Model Status
+                        </span>
+                        <StatusBadge tone={engagementDisplay?.configured ? 'green' : 'amber'}>
+                          {engagementDisplay?.configured ? 'Model Loaded' : 'Insufficient Evidence'}
+                        </StatusBadge>
+                      </div>
+                      <p className="mt-1.5 text-xs text-[#475569]">
+                        {engagementDisplay?.message ??
+                          'Engagement classifier runs separately from face recognition and never emits synthetic percentages.'}
+                      </p>
+                    </div>
+                  </Card>
+
+                  <div className="space-y-5">
+                    <Card>
+                      <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3.5">
+                        <div className="flex items-center gap-2.5">
+                          <div className="rounded-xl border border-[#F8C8D1] bg-[#FDF2F4] p-2 text-[#800020]">
+                            <Users className="size-4" />
+                          </div>
+                          <div>
+                            <h2 className="text-base font-bold text-[#1E293B]">Recognized Students</h2>
+                            <p className="text-xs text-[#64748B]">
+                              Deduplicated identities · {testingSummary?.unknown_faces_count ?? 0} unknown ·{' '}
+                              {testingSummary?.uncertain_faces_count ?? 0} uncertain
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {!testingSummary || testingSummary.recognized_students.length === 0 ? (
+                        <div className="mt-4 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAF9F6] px-4 py-6 text-center text-xs text-[#64748B]">
+                          No enrolled students identified yet. Position an enrolled student before the camera while live
+                          analysis is running.
+                        </div>
+                      ) : (
+                        <div className="mt-4 space-y-2.5">
+                          {testingSummary.recognized_students.map((student) => (
+                            <div
+                              key={student.student_id}
+                              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3.5 py-2.5"
+                            >
+                              <div>
+                                <p className="text-sm font-semibold text-[#1E293B]">{student.full_name}</p>
+                                <p className="text-xs text-[#64748B]">
+                                  {student.enrollment_number} · Div {student.division_name}
+                                  {student.batch_name ? ` · Batch ${student.batch_name}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {student.best_confidence != null && (
+                                  <StatusBadge tone="green">
+                                    {Math.round(student.best_confidence * 100)}% match
+                                  </StatusBadge>
+                                )}
+                                <span className="rounded-lg border border-[#E2E8F0] bg-white px-2 py-0.5 text-[11px] font-medium text-[#475569]">
+                                  {student.detections}× seen
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </Card>
+
+                    <Card>
+                      <div className="flex items-center gap-2 border-b border-[#E2E8F0] pb-3">
+                        <ShieldAlert className="size-4 text-[#800020]" />
+                        <h2 className="text-base font-bold text-[#1E293B]">Latest Frame Detections</h2>
+                      </div>
+                      {!lastAnalysis || lastAnalysis.detections.length === 0 ? (
+                        <p className="mt-3 text-xs text-[#64748B]">
+                          {lastAnalysis
+                            ? 'Last scanned frame contained 0 detected faces.'
+                            : 'Live frame results will appear here once camera scanning begins.'}
+                        </p>
+                      ) : (
+                        <div className="mt-3 space-y-2">
+                          {lastAnalysis.detections.map((det, idx) => (
+                            <div
+                              key={`${det.label}-${idx}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3 py-2 text-xs"
+                            >
+                              <div>
+                                <p className="font-semibold text-[#1E293B]">{det.label}</p>
+                                <p className="text-[#64748B]">{det.message}</p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <StatusBadge
+                                  tone={
+                                    det.status === 'matched' || det.status === 'recognized'
+                                      ? 'green'
+                                      : det.status === 'uncertain'
+                                        ? 'amber'
+                                        : 'red'
+                                  }
+                                >
+                                  {det.status}
+                                </StatusBadge>
+                                {det.confidence != null && (
+                                  <span className="font-mono font-semibold text-[#334155]">
+                                    {(det.confidence * 100).toFixed(1)}%
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </Card>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {session && !isTestingSession && (
               <div className="grid items-start gap-5 xl:grid-cols-[1.05fr_.95fr]">
                 <div className="space-y-5">
                   <Card>
@@ -424,11 +1131,27 @@ export default function ClassroomPage() {
                         <Notice tone="error">{cameraError}</Notice>
                       </div>
                     )}
-                    <div className="mt-3">
-                      <Notice>
-                        Automatic face recognition is not active yet. Use the manual attendance controls below. No camera
-                        frames are sent to the server.
-                      </Notice>
+                    {recognitionNote && (
+                      <div className="mt-3">
+                        <Notice tone="success">{recognitionNote}</Notice>
+                      </div>
+                    )}
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-4 py-3 text-xs text-[#475569]">
+                      <span>
+                        Preview runs locally. Scan on demand to match enrolled division faces, or use manual controls
+                        below.
+                      </span>
+                      {session.status === 'attendance_collection' && cameraActive && !cameraError && (
+                        <button
+                          type="button"
+                          disabled={scanningFaces || busy}
+                          onClick={() => void scanAttendanceFromCamera()}
+                          className={secondaryButton}
+                        >
+                          <Camera className="size-3.5" />
+                          {scanningFaces ? 'Recognizing…' : 'Recognize Enrolled Faces'}
+                        </button>
+                      )}
                     </div>
                   </Card>
 
@@ -474,7 +1197,7 @@ export default function ClassroomPage() {
                                   alt=""
                                 />
                               ) : (
-                                <div className="grid size-9 place-items-center rounded-full bg-[#FDF2F4] text-xs font-bold text-[#800020] border border-[#F8C8D1]">
+                                <div className="grid size-9 place-items-center rounded-full border border-[#F8C8D1] bg-[#FDF2F4] text-xs font-bold text-[#800020]">
                                   {student.student_name.slice(0, 1)}
                                 </div>
                               )}
@@ -519,8 +1242,8 @@ export default function ClassroomPage() {
                   <Card>
                     <h2 className="text-base font-bold text-[#1E293B]">Engagement Monitoring Phase</h2>
                     <p className="mt-2 text-sm leading-6 text-[#64748B]">
-                      After attendance is finalized, the session enters the engagement phase. When no AI observations are
-                      recorded, the generated report honestly marks engagement as insufficient evidence.
+                      After attendance is finalized, the session enters the engagement phase. When no AI observations
+                      are recorded, the generated report honestly marks engagement as insufficient evidence.
                     </p>
                     {session.status === 'engagement_monitoring' && (
                       <div className="mt-4">

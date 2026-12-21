@@ -128,7 +128,7 @@ export default function DashboardPage() {
         detail="Monitor registered students, faculty, HODs, departments, and administrative activity in real time."
         actions={
           <>
-            <Link to="/admin/students" className={primaryButton}>
+            <Link to="/admin/students?register=1" className={primaryButton}>
               <PlusCircle className="size-4" />
               Register Student
             </Link>

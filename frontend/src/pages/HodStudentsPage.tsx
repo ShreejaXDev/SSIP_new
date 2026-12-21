@@ -24,6 +24,8 @@ type Student = {
   enrollment_number: string
   roll_number: string
   division_id: string
+  division_name?: string | null
+  batch_name?: string | null
   email: string | null
   contact_number: string | null
   date_of_birth: string | null
@@ -179,7 +181,7 @@ export default function HodStudentsPage() {
                 <th className="px-4 py-3">Student</th>
                 <th className="px-4 py-3">Enrollment</th>
                 <th className="px-4 py-3">Roll</th>
-                <th className="px-4 py-3">Division</th>
+                <th className="px-4 py-3">Division · Batch</th>
                 <th className="px-4 py-3">Email</th>
                 <th className="px-4 py-3 text-right">Details</th>
               </tr>
@@ -202,7 +204,8 @@ export default function HodStudentsPage() {
                 <td className="px-4 py-3 font-mono text-xs text-[#475569]">{s.enrollment_number}</td>
                 <td className="px-4 py-3 text-xs font-bold text-[#1E293B]">{s.roll_number}</td>
                 <td className="px-4 py-3 text-xs font-semibold text-[#334155]">
-                  Div {divisionNames.get(s.division_id) ?? '—'}
+                  Div {s.division_name ?? divisionNames.get(s.division_id) ?? '—'}
+                  {s.batch_name ? <span className="ml-1.5 text-[#64748B]">· {s.batch_name}</span> : null}
                 </td>
                 <td className="px-4 py-3 text-xs text-[#64748B]">{s.email ?? '—'}</td>
                 <td className="px-4 py-3 text-right">

@@ -9,11 +9,15 @@ from fastapi import HTTPException
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
-from app.models import (AcademicYear, AttendanceRecord, AttendanceStatus, Division,
+from app.core.config import settings
+from app.models import (AcademicYear, AttendanceRecord, AttendanceStatus, Batch, Division,
                         EngagementObservation, Faculty,
                         LectureReport, LectureSession, LectureStatus, Student,
-                        StudentEngagementSummary, Subject, TimetableEntry, User, Role)
+                        StudentEngagementSummary, Subject, TestingRecognitionEvent,
+                        TimetableEntry, User, Role)
 from app.dependencies import scoped_department
+from app.services.face_recognition import (decode_base64_image, default_engine,
+                                           load_division_gallery, match_embedding)
 
 CLASSROOM_TZ = ZoneInfo("Asia/Kolkata")
 ATTENDANCE_WINDOW = timedelta(minutes=5)
@@ -106,33 +110,106 @@ def faculty_timetable(db: Session, user: User) -> list[dict]:
     return result
 
 
-def start_lecture(db: Session, user: User, timetable_entry_id: uuid.UUID, scheduled_date: date, topic: str | None) -> LectureSession:
+TERMINAL_SESSION_STATUSES = {
+    LectureStatus.COMPLETED,
+    LectureStatus.REPORT_GENERATED,
+    LectureStatus.INTERRUPTED,
+}
+
+
+def is_within_scheduled_slot(entry: TimetableEntry, now: datetime) -> bool:
+    if now.weekday() != entry.day_of_week:
+        return False
+    slot_start = datetime.combine(now.date(), entry.starts_at, tzinfo=CLASSROOM_TZ)
+    slot_end = datetime.combine(now.date(), entry.ends_at, tzinfo=CLASSROOM_TZ)
+    if slot_end <= slot_start:
+        return False
+    return (slot_start - timedelta(minutes=15)) <= now <= slot_end
+
+
+def start_lecture(
+    db: Session,
+    user: User,
+    timetable_entry_id: uuid.UUID,
+    scheduled_date: date | None,
+    topic: str | None,
+    mode: str | None = None,
+) -> LectureSession:
     entry = db.get(TimetableEntry, timetable_entry_id)
     authorized = can_access_timetable_entry(db, user, entry) if entry else False
     if not entry or not entry.active or not authorized:
         raise HTTPException(404, "Assigned timetable entry not found")
     if not entry.faculty_id:
         raise HTTPException(409, "This timetable activity has no assigned faculty member")
+
     now = now_local()
-    if scheduled_date != now.date() or scheduled_date.weekday() != entry.day_of_week:
-        raise HTTPException(409, "This lecture is not scheduled for today")
-    slot_start = datetime.combine(scheduled_date, entry.starts_at, tzinfo=CLASSROOM_TZ)
-    slot_end = datetime.combine(scheduled_date, entry.ends_at, tzinfo=CLASSROOM_TZ)
-    if now < slot_start - timedelta(minutes=15) or now > slot_end:
-        raise HTTPException(409, "Lecture may only start from 15 minutes before its scheduled time until it ends")
-    duplicate = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=slot_start).first()
-    if duplicate:
-        raise HTTPException(409, "A session already exists for this timetable slot")
-    session = LectureSession(timetable_entry_id=entry.id, faculty_id=entry.faculty_id,
-                             subject_id=entry.subject_id, division_id=entry.division_id,
-                             scheduled_at=slot_start,
-                             started_at=now.astimezone(timezone.utc), status=LectureStatus.ATTENDANCE_COLLECTION, topic=topic)
+    target_date = scheduled_date or now.date()
+    in_slot = target_date == now.date() and is_within_scheduled_slot(entry, now)
+
+    if not settings.is_testing_mode:
+        if mode == "testing":
+            raise HTTPException(403, "Testing sessions are disabled in production mode")
+        if target_date != now.date() or target_date.weekday() != entry.day_of_week:
+            raise HTTPException(409, "This lecture is not scheduled for today")
+        if not in_slot:
+            raise HTTPException(409, "Lecture may only start from 15 minutes before its scheduled time until it ends")
+        session_type = "scheduled"
+    else:
+        if mode == "scheduled":
+            if target_date != now.date() or target_date.weekday() != entry.day_of_week:
+                raise HTTPException(409, "This lecture is not scheduled for today")
+            if not in_slot:
+                raise HTTPException(409, "Lecture may only start from 15 minutes before its scheduled time until it ends")
+            session_type = "scheduled"
+        elif mode == "testing" or not in_slot:
+            session_type = "testing"
+        else:
+            session_type = "scheduled"
+
+    if session_type == "testing":
+        active_test = (
+            db.query(LectureSession)
+            .filter(
+                LectureSession.timetable_entry_id == entry.id,
+                LectureSession.session_type == "testing",
+                ~LectureSession.status.in_(list(TERMINAL_SESSION_STATUSES)),
+            )
+            .first()
+        )
+        if active_test:
+            raise HTTPException(409, "An active testing session is already running for this lecture")
+        scheduled_at = now.astimezone(timezone.utc)
+        initial_status = LectureStatus.ENGAGEMENT_MONITORING
+    else:
+        scheduled_at = datetime.combine(target_date, entry.starts_at, tzinfo=CLASSROOM_TZ)
+        duplicate = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=scheduled_at).first()
+        if duplicate:
+            raise HTTPException(409, "A session already exists for this timetable slot")
+        initial_status = LectureStatus.ATTENDANCE_COLLECTION
+
+    session = LectureSession(
+        timetable_entry_id=entry.id,
+        faculty_id=entry.faculty_id,
+        subject_id=entry.subject_id,
+        division_id=entry.division_id,
+        scheduled_at=scheduled_at,
+        started_at=now.astimezone(timezone.utc),
+        status=initial_status,
+        session_type=session_type,
+        topic=topic,
+    )
     db.add(session)
     db.flush()
     return session
 
 
+def require_scheduled_session(session: LectureSession) -> None:
+    if session.session_type == "testing":
+        raise HTTPException(409, "Testing sessions cannot modify official attendance or academic reports")
+
+
 def set_attendance(db: Session, user: User, session: LectureSession, student_id: uuid.UUID, status: str) -> AttendanceRecord:
+    require_scheduled_session(session)
     editable = {LectureStatus.ATTENDANCE_COLLECTION, LectureStatus.ATTENDANCE_FINALIZED,
                 LectureStatus.ENGAGEMENT_MONITORING, LectureStatus.COMPLETED,
                 LectureStatus.REPORT_GENERATED}
@@ -163,6 +240,7 @@ def attendance_counts(db: Session, session: LectureSession) -> tuple[int, int, i
 
 
 def finalize_attendance(db: Session, session: LectureSession) -> tuple[int, int, int]:
+    require_scheduled_session(session)
     if session.status != LectureStatus.ATTENDANCE_COLLECTION:
         raise HTTPException(409, "Lecture is not collecting attendance")
     elapsed = now_local() - as_aware(session.started_at)
@@ -181,6 +259,7 @@ def finalize_attendance(db: Session, session: LectureSession) -> tuple[int, int,
 
 
 def create_final_report(db: Session, session: LectureSession) -> LectureReport:
+    require_scheduled_session(session)
     total, present, _ = attendance_counts(db, session)
     summaries = db.query(StudentEngagementSummary).filter(StudentEngagementSummary.lecture_session_id == session.id, StudentEngagementSummary.score.is_not(None)).all()
     average_engagement = mean([summary.score for summary in summaries]) if summaries else None
@@ -196,6 +275,7 @@ def create_final_report(db: Session, session: LectureSession) -> LectureReport:
 
 
 def save_vision_observations(db: Session, session: LectureSession, observations: list[dict]) -> int:
+    require_scheduled_session(session)
     if session.status != LectureStatus.ENGAGEMENT_MONITORING:
         raise HTTPException(409, "Lecture is not accepting engagement observations")
     enrolled = {row.id for row in db.query(Student.id).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).all()}
@@ -247,7 +327,7 @@ def _build_attendance_dict(session: LectureSession, students: list[Student], rec
         item = {"student_id": student.id, "student_name": student.full_name,
                 "enrollment_number": student.enrollment_number, "roll_number": student.roll_number,
                 "profile_photo_url": student.profile_photo_url,
-                "recognition_status": "manual" if record and record.source == "manual" else "unrecognized",
+                "recognition_status": record.source if record and record.source in ("manual", "face_recognition") else "unrecognized",
                 "status": record.status.value if record else "not_recorded"}
         all_students.append(item)
         if record and record.status in (AttendanceStatus.PRESENT, AttendanceStatus.MANUAL_PRESENT):
@@ -291,12 +371,14 @@ def _build_report_dict(
 
 
 def attendance_report(db: Session, session: LectureSession) -> dict:
+    require_scheduled_session(session)
     students = db.query(Student).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).order_by(Student.roll_number).all()
     records = {record.student_id: record for record in db.query(AttendanceRecord).filter_by(lecture_session_id=session.id).all()}
     return _build_attendance_dict(session, students, records)
 
 
 def report_payload(db: Session, session: LectureSession) -> dict:
+    require_scheduled_session(session)
     report = db.query(LectureReport).filter_by(lecture_session_id=session.id).first()
     if not report:
         raise HTTPException(404, "Lecture report is not ready")
@@ -350,12 +432,354 @@ def batch_report_payloads(db: Session, sessions: list[LectureSession]) -> list[d
 def session_payload(db: Session, session: LectureSession) -> dict:
     subject = db.get(Subject, session.subject_id)
     division = db.get(Division, session.division_id)
-    return {"id": session.id, "timetable_entry_id": session.timetable_entry_id,
-            "subject_id": session.subject_id, "subject_name": subject.name if subject else "",
-            "division_id": session.division_id, "division_name": division.name if division else "",
-            "scheduled_at": session.scheduled_at, "started_at": session.started_at,
-            "ended_at": session.ended_at, "status": session.status.value,
-            "topic": session.topic}
+    entry = db.get(TimetableEntry, session.timetable_entry_id) if session.timetable_entry_id else None
+    faculty = db.get(Faculty, session.faculty_id)
+    faculty_user = db.get(User, faculty.user_id) if faculty else None
+    end_ref = as_aware(session.ended_at) if session.ended_at else datetime.now(timezone.utc)
+    duration_seconds = (
+        max(0, int((end_ref - as_aware(session.started_at)).total_seconds()))
+        if session.started_at
+        else 0
+    )
+    return {
+        "id": session.id,
+        "timetable_entry_id": session.timetable_entry_id,
+        "faculty_id": session.faculty_id,
+        "faculty_name": faculty_user.full_name if faculty_user else None,
+        "subject_id": session.subject_id,
+        "subject_code": subject.code if subject else "",
+        "subject_name": subject.name if subject else "",
+        "division_id": session.division_id,
+        "division_name": division.name if division else "",
+        "batch": entry.batch if entry else None,
+        "room": entry.room if entry else None,
+        "scheduled_day_of_week": entry.day_of_week if entry else None,
+        "scheduled_starts_at": entry.starts_at if entry else None,
+        "scheduled_ends_at": entry.ends_at if entry else None,
+        "scheduled_at": session.scheduled_at,
+        "started_at": session.started_at,
+        "ended_at": session.ended_at,
+        "duration_seconds": duration_seconds,
+        "status": session.status.value,
+        "session_type": session.session_type,
+        "topic": session.topic,
+    }
+
+
+def engagement_model_status() -> dict:
+    """Report actual engagement model availability without fabricating scores."""
+    from pathlib import Path
+
+    default_model = Path(__file__).resolve().parents[3] / "ml_training" / "private" / "model.json"
+    model_path = Path(settings.engagement_model_path) if settings.engagement_model_path else default_model
+    configured = model_path.exists()
+    return {
+        "configured": configured,
+        "status": "awaiting_temporal_window" if configured else "insufficient_evidence",
+        "category": "insufficient_evidence",
+        "confidence": None,
+        "message": (
+            "Engagement model loaded; requires >= 8 temporal pose/landmark samples over >= 5 seconds."
+            if configured
+            else "No trained classroom engagement classifier configured; returning insufficient_evidence rather than simulated scores."
+        ),
+    }
+
+
+def testing_session_summary(db: Session, session: LectureSession) -> dict:
+    events = (
+        db.query(TestingRecognitionEvent)
+        .filter(TestingRecognitionEvent.lecture_session_id == session.id)
+        .order_by(TestingRecognitionEvent.observed_at.desc())
+        .all()
+    )
+    student_ids = {ev.student_id for ev in events if ev.student_id is not None}
+    students = (
+        {
+            st.id: st
+            for st in db.query(Student).filter(Student.id.in_(student_ids)).all()
+        }
+        if student_ids
+        else {}
+    )
+    batch_ids = {st.batch_id for st in students.values() if st.batch_id is not None}
+    batches = (
+        {b.id: b for b in db.query(Batch).filter(Batch.id.in_(batch_ids)).all()}
+        if batch_ids
+        else {}
+    )
+    division = db.get(Division, session.division_id)
+
+    recognized_map: dict[uuid.UUID, dict] = {}
+    unknown_faces_count = 0
+    uncertain_faces_count = 0
+
+    for ev in reversed(events):
+        if ev.status == "matched" and ev.student_id and ev.student_id in students:
+            st = students[ev.student_id]
+            batch = batches.get(st.batch_id) if st.batch_id else None
+            entry = recognized_map.get(st.id)
+            if entry is None:
+                recognized_map[st.id] = {
+                    "student_id": str(st.id),
+                    "full_name": st.full_name,
+                    "enrollment_number": st.enrollment_number,
+                    "roll_number": st.roll_number,
+                    "division_name": division.name if division else "",
+                    "batch_name": batch.name if batch else None,
+                    "best_confidence": round(ev.confidence, 4) if ev.confidence is not None else None,
+                    "last_confidence": round(ev.confidence, 4) if ev.confidence is not None else None,
+                    "detections": 1,
+                    "first_seen_at": ev.observed_at,
+                    "last_seen_at": ev.observed_at,
+                }
+            else:
+                entry["detections"] += 1
+                entry["last_seen_at"] = ev.observed_at
+                if ev.confidence is not None:
+                    entry["last_confidence"] = round(ev.confidence, 4)
+                    entry["best_confidence"] = round(
+                        max(entry["best_confidence"] or 0.0, ev.confidence), 4
+                    )
+        elif ev.status == "uncertain_manual_verification":
+            uncertain_faces_count += 1
+        elif ev.status == "unknown":
+            unknown_faces_count += 1
+
+    recent_events = [
+        {
+            "id": str(ev.id),
+            "observed_at": ev.observed_at,
+            "status": ev.status,
+            "student_id": str(ev.student_id) if ev.student_id else None,
+            "student_name": students[ev.student_id].full_name if ev.student_id in students else None,
+            "enrollment_number": students[ev.student_id].enrollment_number if ev.student_id in students else None,
+            "confidence": round(ev.confidence, 4) if ev.confidence is not None else None,
+            "runner_up_gap": round(ev.runner_up_gap, 4) if ev.runner_up_gap is not None else None,
+            "engagement_category": ev.engagement_category or "insufficient_evidence",
+        }
+        for ev in events[:25]
+    ]
+
+    return {
+        "session_id": str(session.id),
+        "session_type": session.session_type,
+        "recognized_students_count": len(recognized_map),
+        "recognized_students": list(recognized_map.values()),
+        "unknown_faces_count": unknown_faces_count,
+        "uncertain_faces_count": uncertain_faces_count,
+        "total_events": len(events),
+        "engagement": engagement_model_status(),
+        "recent_events": recent_events,
+    }
+
+
+def analyze_live_frame(db: Session, session: LectureSession, image_b64: str) -> dict:
+    if session.status in TERMINAL_SESSION_STATUSES:
+        raise HTTPException(409, "Cannot analyze frames on a completed or stopped session")
+
+    frame = decode_base64_image(image_b64)
+    faces = default_engine.extract_all_faces_from_classroom(frame)
+    gallery, identities = load_division_gallery(db, session.division_id)
+    eng = engagement_model_status()
+    now = datetime.now(timezone.utc)
+
+    frame_detections = []
+    for validation, vec in faces:
+        bbox = list(validation.bbox) if validation.bbox else None
+        if not validation.quality_ok or vec is None:
+            detection_item = {
+                "status": "uncertain_manual_verification",
+                "label": "Low Quality Face",
+                "confidence": validation.detection_confidence,
+                "bbox": bbox,
+                "message": validation.message,
+                "student": None,
+                "engagement_category": eng["category"],
+                "engagement_confidence": eng["confidence"],
+            }
+            if session.session_type == "testing":
+                db.add(
+                    TestingRecognitionEvent(
+                        lecture_session_id=session.id,
+                        student_id=None,
+                        observed_at=now,
+                        status="uncertain_manual_verification",
+                        confidence=validation.detection_confidence,
+                        face_detected=True,
+                        face_count=len(faces),
+                        engagement_category=eng["category"],
+                        engagement_confidence=eng["confidence"],
+                    )
+                )
+            frame_detections.append(detection_item)
+            continue
+
+        match = match_embedding(vec, gallery)
+        sid = match["student_id"]
+        identity = identities.get(sid) if match["matched"] and sid else None
+        label = (
+            f"{identity['full_name']} ({identity['enrollment_number']})"
+            if identity
+            else "Uncertain Match"
+            if match["requires_manual_verification"]
+            else "Unknown Student"
+        )
+        detection_item = {
+            "status": match["status"],
+            "label": label,
+            "confidence": match["confidence"],
+            "runner_up_gap": match["runner_up_gap"],
+            "bbox": bbox,
+            "message": match["message"],
+            "student": identity,
+            "engagement_category": eng["category"],
+            "engagement_confidence": eng["confidence"],
+        }
+        if session.session_type == "testing":
+            db.add(
+                TestingRecognitionEvent(
+                    lecture_session_id=session.id,
+                    student_id=sid if identity else None,
+                    observed_at=now,
+                    status=match["status"],
+                    confidence=match["confidence"],
+                    runner_up_gap=match["runner_up_gap"],
+                    face_detected=True,
+                    face_count=len(faces),
+                    engagement_category=eng["category"],
+                    engagement_confidence=eng["confidence"],
+                )
+            )
+        frame_detections.append(detection_item)
+
+    if session.session_type == "testing" and frame_detections:
+        db.commit()
+
+    return {
+        "session_id": str(session.id),
+        "session_type": session.session_type,
+        "frame_width": int(frame.shape[1]),
+        "frame_height": int(frame.shape[0]),
+        "faces_detected": len(faces),
+        "enrolled_gallery_size": len(gallery),
+        "detections": frame_detections,
+        "engagement": eng,
+        "testing_summary": testing_session_summary(db, session) if session.session_type == "testing" else None,
+    }
+
+
+def stop_testing_session(db: Session, session: LectureSession) -> dict:
+    if session.session_type != "testing":
+        raise HTTPException(409, "Use official end lecture flow for scheduled sessions")
+    if session.status in TERMINAL_SESSION_STATUSES:
+        return {
+            "session": session_payload(db, session),
+            "testing_summary": testing_session_summary(db, session),
+            "report": None,
+            "message": "Testing session already stopped.",
+        }
+    session.status = LectureStatus.COMPLETED
+    session.ended_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(session)
+    return {
+        "session": session_payload(db, session),
+        "testing_summary": testing_session_summary(db, session),
+        "report": None,
+        "message": "Testing session stopped and results saved separately from official attendance.",
+    }
+
+
+def list_testing_sessions(db: Session, user: User) -> list[dict]:
+    query = (
+        db.query(LectureSession, Subject, Division, TimetableEntry, User)
+        .join(Subject, Subject.id == LectureSession.subject_id)
+        .join(Division, Division.id == LectureSession.division_id)
+        .join(Faculty, Faculty.id == LectureSession.faculty_id)
+        .join(User, User.id == Faculty.user_id)
+        .outerjoin(TimetableEntry, TimetableEntry.id == LectureSession.timetable_entry_id)
+        .filter(LectureSession.session_type == "testing")
+    )
+    if user.role == Role.FACULTY:
+        faculty = faculty_profile(db, user)
+        query = query.filter(LectureSession.faculty_id == faculty.id)
+    elif user.role == Role.HOD:
+        query = query.filter(Division.department_id == scoped_department(user, db))
+    else:
+        raise HTTPException(403, "Faculty or HOD role required")
+
+    rows = query.order_by(LectureSession.started_at.desc(), LectureSession.scheduled_at.desc()).all()
+    if not rows:
+        return []
+
+    session_ids = [s.id for s, *_ in rows]
+    events = (
+        db.query(TestingRecognitionEvent)
+        .filter(TestingRecognitionEvent.lecture_session_id.in_(session_ids))
+        .all()
+    )
+    student_ids = {ev.student_id for ev in events if ev.student_id is not None}
+    students = (
+        {st.id: st for st in db.query(Student).filter(Student.id.in_(student_ids)).all()}
+        if student_ids
+        else {}
+    )
+    events_by_session: dict[uuid.UUID, list[TestingRecognitionEvent]] = defaultdict(list)
+    for ev in events:
+        events_by_session[ev.lecture_session_id].append(ev)
+
+    results = []
+    for session, subject, division, entry, faculty_user in rows:
+        ev_list = events_by_session.get(session.id, [])
+        recognized_ids: dict[uuid.UUID, dict] = {}
+        unknown_count = 0
+        uncertain_count = 0
+        for ev in ev_list:
+            if ev.status == "matched" and ev.student_id and ev.student_id in students:
+                st = students[ev.student_id]
+                if st.id not in recognized_ids:
+                    recognized_ids[st.id] = {
+                        "student_id": str(st.id),
+                        "full_name": st.full_name,
+                        "enrollment_number": st.enrollment_number,
+                    }
+            elif ev.status == "unknown":
+                unknown_count += 1
+            elif ev.status == "uncertain_manual_verification":
+                uncertain_count += 1
+        end_ref = as_aware(session.ended_at) if session.ended_at else datetime.now(timezone.utc)
+        duration_seconds = (
+            max(0, int((end_ref - as_aware(session.started_at)).total_seconds()))
+            if session.started_at
+            else 0
+        )
+        results.append({
+            "id": str(session.id),
+            "timetable_entry_id": str(session.timetable_entry_id) if session.timetable_entry_id else None,
+            "subject_id": str(session.subject_id),
+            "subject_code": subject.code,
+            "subject_name": subject.name,
+            "division_id": str(session.division_id),
+            "division_name": division.name,
+            "batch": entry.batch if entry else None,
+            "faculty_name": faculty_user.full_name,
+            "session_type": session.session_type,
+            "status": session.status.value,
+            "started_at": session.started_at,
+            "ended_at": session.ended_at,
+            "duration_seconds": duration_seconds,
+            "scheduled_day_of_week": entry.day_of_week if entry else None,
+            "scheduled_starts_at": entry.starts_at if entry else None,
+            "scheduled_ends_at": entry.ends_at if entry else None,
+            "recognized_students_count": len(recognized_ids),
+            "recognized_students": list(recognized_ids.values()),
+            "unknown_faces_count": unknown_count,
+            "uncertain_faces_count": uncertain_count,
+            "total_events": len(ev_list),
+            "engagement_status": "insufficient_evidence",
+        })
+    return results
 
 
 def student_engagement_payload(db: Session, session: LectureSession, student_id: uuid.UUID) -> dict:

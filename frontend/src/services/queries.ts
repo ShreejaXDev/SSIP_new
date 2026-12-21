@@ -15,6 +15,7 @@ export const queryKeys = {
   academicYears: ['academic-years'] as const,
   semesters: ['semesters'] as const,
   divisions: ['divisions'] as const,
+  batches: ['batches'] as const,
   subjects: ['subjects'] as const,
   facultyAssignments: ['faculty-assignments'] as const,
   timetable: (params?: Record<string, string>) => ['timetable', params ?? {}] as const,
@@ -23,6 +24,9 @@ export const queryKeys = {
   hodFaculty: ['hod', 'faculty'] as const,
   facultyDashboard: ['faculty', 'dashboard'] as const,
   facultyTimetable: ['faculty', 'timetable'] as const,
+  sessionPolicy: ['faculty', 'session-policy'] as const,
+  testingSessions: ['faculty', 'testing-sessions'] as const,
+  testingSessionDetail: (sessionId: string) => ['faculty', 'testing-session', sessionId] as const,
   facultyHistory: (params?: Record<string, string>) => ['faculty', 'history', params ?? {}] as const,
   facultyReports: ['faculty', 'reports'] as const,
   lectureReport: (sessionId: string) => ['faculty', 'lecture-report', sessionId] as const,
@@ -67,7 +71,9 @@ export function prefetchRouteData(path: string) {
     }
     if (section === 'students') {
       prefetchIfToken(queryKeys.students(), '/students', DIRECTORY_STALE_MS)
+      prefetchIfToken(queryKeys.departments, '/departments', REFERENCE_STALE_MS)
       prefetchIfToken(queryKeys.divisions, '/divisions', REFERENCE_STALE_MS)
+      prefetchIfToken(queryKeys.batches, '/batches', REFERENCE_STALE_MS)
       prefetchIfToken(queryKeys.academicYears, '/academic-years', REFERENCE_STALE_MS)
       prefetchIfToken(queryKeys.semesters, '/semesters', REFERENCE_STALE_MS)
       return
@@ -101,11 +107,13 @@ export function prefetchRouteData(path: string) {
       } else {
         prefetchIfToken(queryKeys.facultyDashboard, '/faculty/dashboard', SUMMARY_STALE_MS)
         prefetchIfToken(queryKeys.facultyTimetable, '/faculty/timetable', DIRECTORY_STALE_MS)
+        prefetchIfToken(queryKeys.sessionPolicy, '/faculty/session-policy', REFERENCE_STALE_MS)
       }
       return
     }
     if (section === 'timetable') {
       prefetchIfToken(queryKeys.facultyTimetable, '/faculty/timetable', DIRECTORY_STALE_MS)
+      prefetchIfToken(queryKeys.sessionPolicy, '/faculty/session-policy', REFERENCE_STALE_MS)
       return
     }
     if (section === 'reports') {
@@ -125,6 +133,7 @@ export function prefetchRouteData(path: string) {
     }
     if (section === 'history') {
       prefetchIfToken(queryKeys.facultyHistory(), '/faculty/history', SUMMARY_STALE_MS)
+      prefetchIfToken(queryKeys.testingSessions, '/faculty/testing-sessions', SUMMARY_STALE_MS)
       prefetchIfToken(queryKeys.facultyTimetable, '/faculty/timetable', DIRECTORY_STALE_MS)
       prefetchIfToken(queryKeys.academicYears, '/academic-years', REFERENCE_STALE_MS)
       return
@@ -138,7 +147,9 @@ export function prefetchRouteData(path: string) {
     }
     if (section === 'students') {
       prefetchIfToken(queryKeys.students(), '/students', DIRECTORY_STALE_MS)
+      prefetchIfToken(queryKeys.departments, '/departments', REFERENCE_STALE_MS)
       prefetchIfToken(queryKeys.divisions, '/divisions', REFERENCE_STALE_MS)
+      prefetchIfToken(queryKeys.batches, '/batches', REFERENCE_STALE_MS)
       prefetchIfToken(queryKeys.academicYears, '/academic-years', REFERENCE_STALE_MS)
       prefetchIfToken(queryKeys.semesters, '/semesters', REFERENCE_STALE_MS)
       return

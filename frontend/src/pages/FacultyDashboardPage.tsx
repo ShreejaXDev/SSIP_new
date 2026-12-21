@@ -27,12 +27,14 @@ import {
 import WeeklyTimetableGrid from '../components/WeeklyTimetableGrid'
 import { useAuth } from '../contexts/AuthContext'
 import { errorMessage } from '../services/errors'
-import { DIRECTORY_STALE_MS, SUMMARY_STALE_MS, fetchGet, queryKeys } from '../services/queries'
+import { REFERENCE_STALE_MS, DIRECTORY_STALE_MS, SUMMARY_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 const FacultyOverviewCharts = lazy(() => import('../components/charts/FacultyOverviewCharts'))
 
 export type TimetableItem = {
   id: string
+  faculty_id?: string | null
+  faculty_name?: string | null
   subject_id: string
   subject_name: string
   division_id: string
@@ -46,6 +48,21 @@ export type TimetableItem = {
   batch?: string | null
   faculty_abbreviation?: string | null
   subject_code?: string | null
+}
+
+export type SessionPolicy = {
+  mode: string
+  testing_mode: boolean
+  allow_anytime_start: boolean
+}
+
+export function useSessionPolicy() {
+  const { data } = useQuery({
+    queryKey: queryKeys.sessionPolicy,
+    queryFn: () => fetchGet<SessionPolicy>('/faculty/session-policy'),
+    staleTime: REFERENCE_STALE_MS,
+  })
+  return data ?? { mode: 'testing', testing_mode: true, allow_anytime_start: true }
 }
 
 type FacultyDashboardData = {
@@ -117,6 +134,7 @@ const stateStyles = {
 
 export default function FacultyDashboardPage({ showGreeting = true }: { showGreeting?: boolean }) {
   const { items, loading, error } = useTimetable()
+  const policy = useSessionPolicy()
   const { user } = useAuth()
   const navigate = useNavigate()
   const base = user?.role === 'hod' ? '/hod' : '/faculty'
@@ -145,22 +163,29 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
         title={showGreeting ? `Good day, ${user?.full_name?.split(' ')[0] ?? 'Faculty'}` : 'Weekly Timetable'}
         detail={
           showGreeting
-            ? 'Your teaching overview, today’s scheduled lectures, attendance trends, and weekly timetable.'
-            : 'Select any lecture card to open its live classroom session.'
+            ? 'Your teaching overview, scheduled lectures, attendance trends, and weekly timetable.'
+            : 'Click any assigned lecture slot to view details and start Live Class Analysis.'
         }
         actions={
-          showGreeting && (
-            <>
-              <Link to={`${base}/reports`} className={secondaryButton}>
-                <BarChart3 className="size-4" />
-                Reports
-              </Link>
-              <Link to={`${base}/history`} className={secondaryButton}>
-                <History className="size-4" />
-                History
-              </Link>
-            </>
-          )
+          <div className="flex flex-wrap items-center gap-2">
+            {policy.testing_mode && (
+              <StatusBadge tone="amber" dot>
+                Testing Mode · Start Anytime
+              </StatusBadge>
+            )}
+            {showGreeting && (
+              <>
+                <Link to={`${base}/reports`} className={secondaryButton}>
+                  <BarChart3 className="size-4" />
+                  Reports
+                </Link>
+                <Link to={`${base}/history`} className={secondaryButton}>
+                  <History className="size-4" />
+                  History
+                </Link>
+              </>
+            )}
+          </div>
         }
       />
 
@@ -315,7 +340,11 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
           />
         ) : (
           <>
-          <WeeklyTimetableGrid entries={items} caption="Assigned lectures" />
+          <WeeklyTimetableGrid
+            entries={items}
+            caption="Assigned lectures — click any slot to open Live Class Analysis"
+            onSelectEntry={(entry) => navigate(`${base}/classroom/${entry.id}`)}
+          />
           <div className="grid gap-3 overflow-x-auto pb-2 md:grid-cols-2 xl:grid-cols-7">
             {dayNames.map((day, index) => (
               <section key={day} className="min-w-[185px] rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-2.5">

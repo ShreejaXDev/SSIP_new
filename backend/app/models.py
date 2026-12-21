@@ -156,6 +156,7 @@ class Student(Base):
     __tablename__ = "students"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     division_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("divisions.id", ondelete="RESTRICT"), index=True)
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("batches.id", ondelete="SET NULL"), nullable=True, index=True)
     full_name: Mapped[str] = mapped_column(String(160))
     enrollment_number: Mapped[str] = mapped_column(String(60), unique=True, index=True)
     roll_number: Mapped[str] = mapped_column(String(30))
@@ -164,7 +165,9 @@ class Student(Base):
     contact_number: Mapped[str | None] = mapped_column(String(40))
     date_of_birth: Mapped[date | None] = mapped_column(Date)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    face_enrollment_status: Mapped[str] = mapped_column(String(32), default="not_enrolled", nullable=False)
     division: Mapped[Division] = relationship(back_populates="students")
+    batch: Mapped["Batch | None"] = relationship()
     face_embedding: Mapped["StudentFaceEmbedding | None"] = relationship(back_populates="student", uselist=False, cascade="all, delete-orphan")
     __table_args__ = (
         UniqueConstraint("division_id", "roll_number", name="uq_student_roll_in_division"),
@@ -180,6 +183,11 @@ class StudentFaceEmbedding(Base):
     model_version: Mapped[str] = mapped_column(String(80))
     consent_recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    sample_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    enrolled_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     student: Mapped[Student] = relationship(back_populates="face_embedding")
 
 
@@ -256,12 +264,29 @@ class LectureSession(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[LectureStatus] = mapped_column(Enum(LectureStatus, name="lecture_status"), default=LectureStatus.SCHEDULED, index=True)
+    session_type: Mapped[str] = mapped_column(String(24), default="scheduled", nullable=False, index=True)
     topic: Mapped[str | None] = mapped_column(String(240))
     __table_args__ = (
         Index("uq_lecture_timetable_schedule", "timetable_entry_id", "scheduled_at", unique=True),
         Index("ix_lecture_faculty_status_sched", "faculty_id", "status", "scheduled_at"),
         Index("ix_lecture_division_sched", "division_id", "scheduled_at"),
     )
+
+
+class TestingRecognitionEvent(Base):
+    __tablename__ = "testing_recognition_events"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    lecture_session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("students.id", ondelete="SET NULL"), index=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    runner_up_gap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    face_detected: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    face_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    engagement_category: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    engagement_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    indicators_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
 
 
 class AttendanceRecord(Base):

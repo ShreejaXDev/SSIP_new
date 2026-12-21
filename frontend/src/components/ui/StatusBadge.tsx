@@ -35,9 +35,9 @@ export function StatusBadge({
 
 export function statusToneFor(value: string): BadgeTone {
   const v = value.toLowerCase()
-  if (['active', 'present', 'manual_present', 'high', 'completed', 'report_generated', 'granted'].includes(v)) return 'green'
-  if (['moderate', 'attendance_collection', 'attendance_finalized', 'engagement_monitoring', 'upcoming', 'scheduled'].includes(v)) return 'amber'
-  if (['inactive', 'absent', 'manual_absent', 'low', 'interrupted', 'revoked', 'denied'].includes(v)) return 'red'
+  if (['active', 'present', 'manual_present', 'high', 'completed', 'report_generated', 'granted', 'enrolled'].includes(v)) return 'green'
+  if (['moderate', 'attendance_collection', 'attendance_finalized', 'engagement_monitoring', 'upcoming', 'scheduled', 'consented_pending', 're_enrollment_required'].includes(v)) return 'amber'
+  if (['inactive', 'absent', 'manual_absent', 'low', 'interrupted', 'revoked', 'denied', 'failed', 'consent_declined'].includes(v)) return 'red'
   if (['admin', 'hod'].includes(v)) return 'maroon'
   if (['faculty'].includes(v)) return 'gold'
   return 'slate'

@@ -5,28 +5,41 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import settings
 from app.dependencies import CurrentUser, Db, require_roles, scoped_department
 from app.models import (AcademicYear, AttendanceStatus, AuditLog, Batch, Department, Division, Faculty,
                         AttendanceRecord, FacultySubjectAssignment, HOD, LectureReport,
                         LectureSession, LectureStatus, Role, Semester, Student,
                         StudentFaceConsent, StudentFaceEmbedding, Subject, TimetableEntry, User)
 from app.timetable_slots import is_valid_teaching_range, overlaps_short_break, slot_catalog
-from app.schemas import (AcademicYearCreate, AcademicYearOutput, AttendanceCorrection, DepartmentCreate, DepartmentOutput,
-                        DivisionCreate, DivisionOutput, FacultyAssignmentCreate, FacultyAssignmentOutput, LoginInput,
-                        FaceConsentInput, FacultyRegister, FacultyUpdate, HODRegister, HODUpdate, SemesterCreate,
+from app.schemas import (AcademicYearCreate, AcademicYearOutput, AttendanceCorrection,
+                        ClassroomRecognizeInput, DepartmentCreate, DepartmentOutput,
+                        DivisionCreate, DivisionIdentifyInput, DivisionOutput,
+                        FaceConsentInput, FaceEnrollInput, FaceStatusOutput,
+                        FaceValidateInput, FaceValidateOutput,
+                        FacultyAssignmentCreate, FacultyAssignmentOutput, LoginInput,
+                        FacultyRegister, FacultyUpdate, HODRegister, HODUpdate, SemesterCreate,
                         SemesterOutput, StudentCreate, StudentOutput, StudentUpdate,
                         HODStudentOutput,
                         SubjectCreate, SubjectOutput,
-                        LectureStartInput, PasswordChangeInput, ProfileUpdate, TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
+                        LectureStartInput, LiveFrameAnalyzeInput, PasswordChangeInput, ProfileUpdate, TimetableCreate, TimetableOutput, TokenOutput, UserCreate, UserOutput,
                         UserUpdate, VisionObservationBatch)
 from app.security import create_access_token, hash_password, verify_password
-from app.services.lecture_workflow import (CLASSROOM_TZ, attendance_counts, attendance_report,
-                                           batch_report_payloads, create_final_report, faculty_profile,
+from app.services.face_recognition import (decode_base64_image, default_engine,
+                                           delete_student_face_data, enroll_student_face,
+                                           identify_student_in_division, recognize_classroom_frames)
+from app.services.lecture_workflow import (CLASSROOM_TZ, TERMINAL_SESSION_STATUSES,
+                                           analyze_live_frame, attendance_counts,
+                                           attendance_report, batch_report_payloads,
+                                           create_final_report, faculty_profile,
                                            faculty_timetable, finalize_attendance,
-                                           owned_session, report_payload, session_payload,
-                                           set_attendance, start_lecture,
-                                           student_engagement_payload, can_access_timetable_entry,
-                                           save_vision_observations, finalize_engagement)
+                                           list_testing_sessions, owned_session,
+                                           report_payload, require_scheduled_session,
+                                           session_payload, set_attendance, start_lecture,
+                                           stop_testing_session, student_engagement_payload,
+                                           can_access_timetable_entry,
+                                           save_vision_observations, finalize_engagement,
+                                           testing_session_summary)
 
 router = APIRouter(prefix="/api")
 
@@ -85,18 +98,83 @@ def ensure_teaching_profile(db: Session, user: User, department_id, employee_id:
     return profile
 
 
-def student_payload(student: Student, db: Session, latest_consents=None):
-    if student.face_embedding and student.face_embedding.active:
+def student_payload(
+    student: Student,
+    db: Session,
+    latest_consents=None,
+    meta_cache: dict | None = None,
+):
+    emb = student.face_embedding
+    latest = (
+        latest_consents.get(student.id)
+        if latest_consents is not None
+        else db.query(StudentFaceConsent)
+        .filter_by(student_id=student.id)
+        .order_by(StudentFaceConsent.recorded_at.desc(), StudentFaceConsent.id.desc())
+        .first()
+    )
+    if emb and emb.active:
         enrollment_status = "enrolled"
+    elif student.face_enrollment_status in {"failed", "re_enrollment_required"}:
+        enrollment_status = student.face_enrollment_status
+    elif latest:
+        enrollment_status = "consented_pending" if latest.consent_given else "consent_declined"
     else:
-        latest = (latest_consents.get(student.id) if latest_consents is not None else
-                  db.query(StudentFaceConsent).filter_by(student_id=student.id).order_by(StudentFaceConsent.recorded_at.desc()).first())
-        enrollment_status = "consented_pending" if latest and latest.consent_given else "consent_declined" if latest else "not_enrolled"
-    return {"id": student.id, "full_name": student.full_name, "enrollment_number": student.enrollment_number,
-            "roll_number": student.roll_number, "division_id": student.division_id, "email": student.email,
-            "contact_number": student.contact_number, "date_of_birth": student.date_of_birth,
-            "profile_photo_url": student.profile_photo_url, "is_active": student.is_active,
-            "face_enrollment_status": enrollment_status}
+        enrollment_status = student.face_enrollment_status or "not_enrolled"
+
+    cache = meta_cache if meta_cache is not None else {}
+    division = cache.get("divisions", {}).get(student.division_id) or db.get(Division, student.division_id)
+    department = (
+        (cache.get("departments", {}).get(division.department_id) or db.get(Department, division.department_id))
+        if division
+        else None
+    )
+    year = (
+        (cache.get("years", {}).get(division.academic_year_id) or db.get(AcademicYear, division.academic_year_id))
+        if division
+        else None
+    )
+    semester = (
+        (cache.get("semesters", {}).get(division.semester_id) or db.get(Semester, division.semester_id))
+        if division
+        else None
+    )
+    batch = (
+        (cache.get("batches", {}).get(student.batch_id) or db.get(Batch, student.batch_id))
+        if student.batch_id
+        else None
+    )
+
+    return {
+        "id": student.id,
+        "full_name": student.full_name,
+        "enrollment_number": student.enrollment_number,
+        "roll_number": student.roll_number,
+        "division_id": student.division_id,
+        "division_name": division.name if division else None,
+        "batch_id": student.batch_id,
+        "batch_name": batch.name if batch else None,
+        "department_id": department.id if department else None,
+        "department_code": department.code if department else None,
+        "department_name": department.name if department else None,
+        "academic_year_id": year.id if year else None,
+        "academic_year_label": year.label if year else None,
+        "semester_id": semester.id if semester else None,
+        "semester_number": semester.number if semester else None,
+        "semester_name": semester.name if semester else None,
+        "email": student.email,
+        "contact_number": student.contact_number,
+        "date_of_birth": student.date_of_birth,
+        "profile_photo_url": student.profile_photo_url,
+        "is_active": student.is_active,
+        "face_enrollment_status": enrollment_status,
+        "consent_given": latest.consent_given if latest else None,
+        "consent_recorded_at": latest.recorded_at if latest else None,
+        "face_enrolled_at": emb.updated_at or emb.created_at if emb and emb.active else None,
+        "face_sample_count": emb.sample_count if emb and emb.active else None,
+        "face_quality_score": emb.quality_score if emb and emb.active else None,
+        "face_model_version": emb.model_version if emb and emb.active else None,
+    }
 
 
 def update_staff_profile(profile, body_data: dict, db: Session, actor: User):
@@ -214,7 +292,8 @@ def admin_dashboard(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
         select(func.count(Subject.id)).scalar_subquery(),
         select(func.count(FacultySubjectAssignment.id)).scalar_subquery(),
         select(func.count(LectureSession.id)).where(
-            LectureSession.status.in_([LectureStatus.COMPLETED, LectureStatus.REPORT_GENERATED])
+            LectureSession.session_type == "scheduled",
+            LectureSession.status.in_([LectureStatus.COMPLETED, LectureStatus.REPORT_GENERATED]),
         ).scalar_subquery(),
     ).one()
 
@@ -300,17 +379,17 @@ def hod_dashboard(db: Db, user: User = Depends(require_roles(Role.HOD))):
         Department.code,
         select(func.avg(LectureReport.attendance_percentage))
         .join(LectureSession, LectureSession.id == LectureReport.lecture_session_id)
-        .where(LectureSession.division_id.in_(division_ids))
+        .where(LectureSession.division_id.in_(division_ids), LectureSession.session_type == "scheduled")
         .scalar_subquery(),
         select(func.avg(LectureReport.average_engagement))
         .join(LectureSession, LectureSession.id == LectureReport.lecture_session_id)
-        .where(LectureSession.division_id.in_(division_ids))
+        .where(LectureSession.division_id.in_(division_ids), LectureSession.session_type == "scheduled")
         .scalar_subquery(),
         select(func.count(TimetableEntry.id))
         .where(TimetableEntry.active.is_(True), TimetableEntry.division_id.in_(division_ids), TimetableEntry.day_of_week == today_weekday)
         .scalar_subquery(),
         select(func.count(LectureSession.id))
-        .where(LectureSession.division_id.in_(division_ids))
+        .where(LectureSession.division_id.in_(division_ids), LectureSession.session_type == "scheduled")
         .scalar_subquery(),
     ).filter(Department.id == department_id).first()
 
@@ -332,7 +411,7 @@ def hod_dashboard(db: Db, user: User = Depends(require_roles(Role.HOD))):
             .scalar_subquery(),
             select(func.avg(LectureReport.attendance_percentage))
             .join(LectureSession, LectureSession.id == LectureReport.lecture_session_id)
-            .where(LectureSession.division_id == Division.id)
+            .where(LectureSession.division_id == Division.id, LectureSession.session_type == "scheduled")
             .correlate(Division)
             .scalar_subquery(),
         )
@@ -365,7 +444,7 @@ def hod_dashboard(db: Db, user: User = Depends(require_roles(Role.HOD))):
             .correlate(Faculty)
             .scalar_subquery(),
             select(func.count(LectureSession.id))
-            .where(LectureSession.faculty_id == Faculty.id)
+            .where(LectureSession.faculty_id == Faculty.id, LectureSession.session_type == "scheduled")
             .correlate(Faculty)
             .scalar_subquery(),
         )
@@ -392,7 +471,7 @@ def hod_dashboard(db: Db, user: User = Depends(require_roles(Role.HOD))):
         .join(Division, Division.id == LectureSession.division_id)
         .join(Faculty, Faculty.id == LectureSession.faculty_id)
         .join(User, User.id == Faculty.user_id)
-        .filter(LectureSession.division_id.in_(division_ids))
+        .filter(LectureSession.division_id.in_(division_ids), LectureSession.session_type == "scheduled")
         .order_by(LectureSession.scheduled_at.desc())
         .limit(6)
         .all()
@@ -492,20 +571,33 @@ def update_hod(hod_id: uuid.UUID, body: HODUpdate, db: Db, admin: User = Depends
 
 @router.post("/students", response_model=StudentOutput, status_code=201)
 def register_student(body: StudentCreate, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
-    if not db.get(Division, body.division_id):
+    division = db.get(Division, body.division_id)
+    if not division:
         raise HTTPException(404, "Division not found")
-    if db.query(Student.id).filter(Student.enrollment_number == body.enrollment_number).first():
+    if body.batch_id:
+        batch = db.get(Batch, body.batch_id)
+        if not batch or batch.division_id != division.id:
+            raise HTTPException(422, "Selected batch does not belong to the chosen division")
+    if db.query(Student.id).filter(Student.enrollment_number == body.enrollment_number.strip()).first():
         raise HTTPException(409, "Enrollment number already registered")
     if body.email and db.query(Student.id).filter(Student.email == body.email.lower()).first():
         raise HTTPException(409, "Student email already registered")
-    if db.query(Student.id).filter(Student.division_id == body.division_id, Student.roll_number == body.roll_number).first():
+    if db.query(Student.id).filter(Student.division_id == body.division_id, Student.roll_number == body.roll_number.strip()).first():
         raise HTTPException(409, "Roll number already used in this division")
-    values = body.model_dump()
+    values = body.model_dump(exclude={"consent_given"})
+    values["enrollment_number"] = values["enrollment_number"].strip()
+    values["roll_number"] = values["roll_number"].strip()
     if values.get("email"):
         values["email"] = values["email"].lower()
+    if body.consent_given is True:
+        values["face_enrollment_status"] = "consented_pending"
+    elif body.consent_given is False:
+        values["face_enrollment_status"] = "consent_declined"
     student = Student(**values)
     db.add(student)
     db.flush()
+    if body.consent_given is not None:
+        db.add(StudentFaceConsent(student_id=student.id, recorded_by_user_id=admin.id, consent_given=body.consent_given))
     audit(db, admin, "student.registered", "student", student.id)
     db.commit()
     db.refresh(student)
@@ -513,7 +605,7 @@ def register_student(body: StudentCreate, db: Db, admin: User = Depends(require_
 
 
 @router.get("/students")
-def list_students(db: Db, user: User = Depends(require_roles(Role.ADMIN, Role.HOD)), division_id: uuid.UUID | None = None, academic_year_id: uuid.UUID | None = None, semester_id: uuid.UUID | None = None):
+def list_students(db: Db, user: User = Depends(require_roles(Role.ADMIN, Role.HOD)), division_id: uuid.UUID | None = None, academic_year_id: uuid.UUID | None = None, semester_id: uuid.UUID | None = None, batch_id: uuid.UUID | None = None):
     query = db.query(Student).join(Division)
     if user.role == Role.HOD:
         query = query.filter(Division.department_id == scoped_department(user, db))
@@ -523,15 +615,32 @@ def list_students(db: Db, user: User = Depends(require_roles(Role.ADMIN, Role.HO
         query = query.filter(Division.academic_year_id == academic_year_id)
     if semester_id:
         query = query.filter(Division.semester_id == semester_id)
+    if batch_id:
+        query = query.filter(Student.batch_id == batch_id)
     students = query.options(joinedload(Student.face_embedding)).order_by(Student.full_name).all()
     consents = {}
+    meta_cache: dict = {}
     if students:
         records = db.query(StudentFaceConsent).filter(StudentFaceConsent.student_id.in_([s.id for s in students])).order_by(StudentFaceConsent.recorded_at.desc(), StudentFaceConsent.id.desc()).all()
         for record in records:
             consents.setdefault(record.student_id, record)
-    rows = [student_payload(row, db, consents) for row in students]
+        div_ids = {s.division_id for s in students}
+        batch_ids = {s.batch_id for s in students if s.batch_id}
+        divs = {d.id: d for d in db.query(Division).filter(Division.id.in_(div_ids)).all()}
+        dept_ids = {d.department_id for d in divs.values()}
+        year_ids = {d.academic_year_id for d in divs.values()}
+        sem_ids = {d.semester_id for d in divs.values()}
+        meta_cache = {
+            "divisions": divs,
+            "departments": {d.id: d for d in db.query(Department).filter(Department.id.in_(dept_ids)).all()} if dept_ids else {},
+            "years": {y.id: y for y in db.query(AcademicYear).filter(AcademicYear.id.in_(year_ids)).all()} if year_ids else {},
+            "semesters": {s.id: s for s in db.query(Semester).filter(Semester.id.in_(sem_ids)).all()} if sem_ids else {},
+            "batches": {b.id: b for b in db.query(Batch).filter(Batch.id.in_(batch_ids)).all()} if batch_ids else {},
+        }
+    rows = [student_payload(row, db, consents, meta_cache) for row in students]
     if user.role == Role.HOD:
-        return [HODStudentOutput(**{key: value for key, value in row.items() if key != "face_enrollment_status"}) for row in rows]
+        allowed = set(HODStudentOutput.model_fields)
+        return [HODStudentOutput(**{k: v for k, v in row.items() if k in allowed}) for row in rows]
     return rows
 
 
@@ -543,7 +652,8 @@ def get_student(student_id: uuid.UUID, db: Db, user: User = Depends(require_role
         raise HTTPException(404, "Student not found")
     payload = student_payload(student, db)
     if user.role == Role.HOD:
-        return HODStudentOutput(**{key: value for key, value in payload.items() if key != "face_enrollment_status"})
+        allowed = set(HODStudentOutput.model_fields)
+        return HODStudentOutput(**{k: v for k, v in payload.items() if k in allowed})
     return payload
 
 
@@ -555,22 +665,66 @@ def update_student(student_id: uuid.UUID, body: StudentUpdate, db: Db, admin: Us
     updates = body.model_dump(exclude_unset=True)
     if updates.get("division_id") and not db.get(Division, updates["division_id"]):
         raise HTTPException(404, "Division not found")
-    enrollment_number = updates.get("enrollment_number", student.enrollment_number)
+    target_division_id = updates.get("division_id", student.division_id)
+    if "batch_id" in updates and updates["batch_id"] is not None:
+        batch = db.get(Batch, updates["batch_id"])
+        if not batch or batch.division_id != target_division_id:
+            raise HTTPException(422, "Selected batch does not belong to the chosen division")
+    elif "division_id" in updates and student.batch_id is not None and "batch_id" not in updates:
+        existing_batch = db.get(Batch, student.batch_id)
+        if existing_batch and existing_batch.division_id != target_division_id:
+            updates["batch_id"] = None
+    enrollment_number = (updates.get("enrollment_number") or student.enrollment_number).strip()
     if db.query(Student.id).filter(Student.enrollment_number == enrollment_number, Student.id != student.id).first():
         raise HTTPException(409, "Enrollment number already registered")
     email = updates.get("email", student.email)
     if email and db.query(Student.id).filter(Student.email == email.lower(), Student.id != student.id).first():
         raise HTTPException(409, "Student email already registered")
-    target_division_id = updates.get("division_id", student.division_id)
-    roll_number = updates.get("roll_number", student.roll_number)
+    roll_number = (updates.get("roll_number") or student.roll_number).strip()
     if db.query(Student.id).filter(Student.division_id == target_division_id, Student.roll_number == roll_number, Student.id != student.id).first():
         raise HTTPException(409, "Roll number already used in this division")
     for key, value in updates.items():
-        setattr(student, key, value.lower() if key == "email" and value else value)
+        if key == "email" and value:
+            setattr(student, key, value.lower())
+        elif key in {"enrollment_number", "roll_number"} and value:
+            setattr(student, key, value.strip())
+        else:
+            setattr(student, key, value)
     audit(db, admin, "student.updated", "student", student.id)
     db.commit()
     db.refresh(student)
     return student_payload(student, db)
+
+
+@router.delete("/students/{student_id}", status_code=204)
+def deactivate_student(student_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    student.is_active = False
+    if student.face_embedding and student.face_embedding.active:
+        student.face_embedding.active = False
+    audit(db, admin, "student.deactivated", "student", student.id)
+    db.commit()
+
+
+@router.post("/students/face/validate", response_model=FaceValidateOutput)
+def validate_student_face_frame(body: FaceValidateInput, admin: User = Depends(require_roles(Role.ADMIN))):
+    frame = decode_base64_image(body.image)
+    result, _, _ = default_engine.validate_single_face(frame)
+    return FaceValidateOutput(
+        face_detected=result.face_detected,
+        face_count=result.face_count,
+        quality_ok=result.quality_ok,
+        status_code=result.status_code,
+        message=result.message,
+        quality_score=result.quality_score,
+        brightness=result.brightness,
+        sharpness=result.sharpness,
+        face_size_px=result.face_size_px,
+        detection_confidence=result.detection_confidence,
+        bbox=list(result.bbox) if result.bbox else None,
+    )
 
 
 @router.post("/students/{student_id}/face-consent", status_code=201)
@@ -580,11 +734,94 @@ def record_face_consent(student_id: uuid.UUID, body: FaceConsentInput, db: Db, a
         raise HTTPException(404, "Student not found")
     record = StudentFaceConsent(student_id=student.id, recorded_by_user_id=admin.id, consent_given=body.consent_given)
     db.add(record)
-    if not body.consent_given and student.face_embedding:
-        student.face_embedding.active = False
+    if not body.consent_given:
+        if student.face_embedding:
+            student.face_embedding.active = False
+        student.face_enrollment_status = "consent_declined"
+    elif not (student.face_embedding and student.face_embedding.active):
+        student.face_enrollment_status = "consented_pending"
     audit(db, admin, "student.face_consent.recorded", "student", student.id)
     db.commit()
     return {"student_id": str(student.id), "consent_given": body.consent_given, "enrollment_status": "pending_model_enrollment" if body.consent_given else "consent_declined"}
+
+
+@router.post("/students/{student_id}/face-enroll", response_model=StudentOutput, status_code=201)
+def enroll_student_face_endpoint(student_id: uuid.UUID, body: FaceEnrollInput, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    enroll_student_face(
+        db,
+        student,
+        body.frames,
+        body.consent_given,
+        actor_user_id=admin.id,
+        action="student.face_enrolled",
+    )
+    return student_payload(student, db)
+
+
+@router.get("/students/{student_id}/face-status", response_model=FaceStatusOutput)
+def get_student_face_status(student_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    latest = (
+        db.query(StudentFaceConsent)
+        .filter_by(student_id=student.id)
+        .order_by(StudentFaceConsent.recorded_at.desc(), StudentFaceConsent.id.desc())
+        .first()
+    )
+    emb = student.face_embedding
+    payload = student_payload(student, db, {student.id: latest} if latest else {})
+    return FaceStatusOutput(
+        student_id=student.id,
+        enrollment_number=student.enrollment_number,
+        face_enrollment_status=payload["face_enrollment_status"],
+        consent_given=latest.consent_given if latest else None,
+        consent_recorded_at=latest.recorded_at if latest else None,
+        enrolled_at=emb.created_at if emb and emb.active else None,
+        updated_at=emb.updated_at if emb and emb.active else None,
+        sample_count=emb.sample_count if emb and emb.active else None,
+        quality_score=emb.quality_score if emb and emb.active else None,
+        model_version=emb.model_version if emb and emb.active else None,
+        has_active_embedding=bool(emb and emb.active),
+    )
+
+
+@router.post("/students/{student_id}/face-reenroll", response_model=StudentOutput)
+def reenroll_student_face_endpoint(
+    student_id: uuid.UUID,
+    db: Db,
+    admin: User = Depends(require_roles(Role.ADMIN)),
+    body: FaceEnrollInput | None = None,
+):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    if body is None:
+        delete_student_face_data(db, student, actor_user_id=admin.id, mark_reenroll=True)
+        db.refresh(student)
+        return student_payload(student, db)
+    enroll_student_face(
+        db,
+        student,
+        body.frames,
+        body.consent_given,
+        actor_user_id=admin.id,
+        action="student.face_reenrolled",
+    )
+    return student_payload(student, db)
+
+
+@router.delete("/students/{student_id}/face-data", response_model=StudentOutput)
+def delete_student_face_endpoint(student_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(404, "Student not found")
+    delete_student_face_data(db, student, actor_user_id=admin.id, mark_reenroll=False)
+    db.refresh(student)
+    return student_payload(student, db)
 
 
 @router.post("/auth/login", response_model=TokenOutput)
@@ -1097,7 +1334,11 @@ def get_faculty_dashboard(db: Db, user: CurrentUser):
         .join(Subject, Subject.id == LectureSession.subject_id)
         .join(Division, Division.id == LectureSession.division_id)
         .outerjoin(LectureReport, LectureReport.lecture_session_id == LectureSession.id)
-        .filter(*session_filter, LectureSession.status.in_([LectureStatus.COMPLETED, LectureStatus.REPORT_GENERATED]))
+        .filter(
+            *session_filter,
+            LectureSession.session_type == "scheduled",
+            LectureSession.status.in_([LectureStatus.COMPLETED, LectureStatus.REPORT_GENERATED]),
+        )
         .order_by(LectureSession.scheduled_at.desc())
         .all()
     )
@@ -1136,7 +1377,7 @@ def get_faculty_dashboard(db: Db, user: CurrentUser):
         .join(Subject, Subject.id == LectureSession.subject_id)
         .join(Division, Division.id == LectureSession.division_id)
         .outerjoin(LectureReport, LectureReport.lecture_session_id == LectureSession.id)
-        .filter(*session_filter)
+        .filter(*session_filter, LectureSession.session_type == "scheduled")
         .order_by(LectureSession.scheduled_at.desc())
         .limit(5)
         .all()
@@ -1169,27 +1410,50 @@ def get_faculty_dashboard(db: Db, user: CurrentUser):
     }
 
 
+@router.get("/faculty/session-policy")
+def get_session_policy(user: User = Depends(require_roles(Role.ADMIN, Role.FACULTY, Role.HOD))):
+    return {
+        "mode": settings.session_policy_mode.lower(),
+        "testing_mode": settings.is_testing_mode,
+        "allow_anytime_start": settings.is_testing_mode,
+    }
+
+
 @router.get("/faculty/timetable")
 def get_faculty_timetable(db: Db, user: CurrentUser):
     return faculty_timetable(db, user)
 
 
 @router.get("/faculty/timetable/{entry_id}/session")
-def get_timetable_session(entry_id: uuid.UUID, scheduled_date: date, db: Db, user: CurrentUser):
+def get_timetable_session(entry_id: uuid.UUID, db: Db, user: CurrentUser, scheduled_date: date | None = None):
     entry = db.get(TimetableEntry, entry_id)
     if not entry or not can_access_timetable_entry(db, user, entry):
         raise HTTPException(404, "Assigned timetable entry not found")
-    scheduled_at = datetime.combine(scheduled_date, entry.starts_at, tzinfo=CLASSROOM_TZ)
-    session = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=scheduled_at).first()
+    session = (
+        db.query(LectureSession)
+        .filter(
+            LectureSession.timetable_entry_id == entry.id,
+            ~LectureSession.status.in_(list(TERMINAL_SESSION_STATUSES)),
+        )
+        .order_by(LectureSession.started_at.desc())
+        .first()
+    )
+    if not session and scheduled_date is not None:
+        scheduled_at = datetime.combine(scheduled_date, entry.starts_at, tzinfo=CLASSROOM_TZ)
+        session = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=scheduled_at).first()
     if not session:
-        raise HTTPException(404, "No lecture session exists for this timetable date")
-    return {"session": session_payload(db, session), "attendance": attendance_report(db, session)}
+        raise HTTPException(404, "No lecture session exists for this timetable slot")
+    return {
+        "session": session_payload(db, session),
+        "attendance": attendance_report(db, session) if session.session_type == "scheduled" else None,
+        "testing_summary": testing_session_summary(db, session) if session.session_type == "testing" else None,
+    }
 
 
 @router.post("/faculty/lectures", status_code=201)
 def begin_faculty_lecture(body: LectureStartInput, db: Db, user: CurrentUser):
-    session = start_lecture(db, user, body.timetable_entry_id, body.scheduled_date, body.topic)
-    audit(db, user, "lecture.started", "lecture_session", session.id)
+    session = start_lecture(db, user, body.timetable_entry_id, body.scheduled_date, body.topic, mode=body.mode)
+    audit(db, user, "lecture.testing_started" if session.session_type == "testing" else "lecture.started", "lecture_session", session.id)
     db.commit()
     db.refresh(session)
     return session_payload(db, session)
@@ -1198,7 +1462,26 @@ def begin_faculty_lecture(body: LectureStartInput, db: Db, user: CurrentUser):
 @router.get("/faculty/lectures/{session_id}")
 def get_faculty_lecture(session_id: uuid.UUID, db: Db, user: CurrentUser):
     session = owned_session(db, user, session_id)
-    return {"session": session_payload(db, session), "attendance": attendance_report(db, session)}
+    return {
+        "session": session_payload(db, session),
+        "attendance": attendance_report(db, session) if session.session_type == "scheduled" else None,
+        "testing_summary": testing_session_summary(db, session) if session.session_type == "testing" else None,
+    }
+
+
+@router.post("/faculty/lectures/{session_id}/analyze-frame")
+def analyze_lecture_frame(session_id: uuid.UUID, body: LiveFrameAnalyzeInput, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    return analyze_live_frame(db, session, body.image)
+
+
+@router.post("/faculty/lectures/{session_id}/stop-testing")
+def stop_faculty_testing_session(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    result = stop_testing_session(db, session)
+    audit(db, user, "lecture.testing_stopped", "lecture_session", session.id)
+    db.commit()
+    return result
 
 
 @router.put("/faculty/lectures/{session_id}/attendance/{student_id}")
@@ -1224,6 +1507,7 @@ def finalize_lecture_attendance(session_id: uuid.UUID, db: Db, user: CurrentUser
 @router.post("/faculty/lectures/{session_id}/start-engagement")
 def start_lecture_engagement(session_id: uuid.UUID, db: Db, user: CurrentUser):
     session = owned_session(db, user, session_id)
+    require_scheduled_session(session)
     if session.status != LectureStatus.ATTENDANCE_FINALIZED:
         raise HTTPException(409, "Finalize attendance before engagement monitoring")
     session.status = LectureStatus.ENGAGEMENT_MONITORING
@@ -1244,6 +1528,11 @@ def ingest_vision_observations(session_id: uuid.UUID, body: VisionObservationBat
 @router.post("/faculty/lectures/{session_id}/end")
 def end_faculty_lecture(session_id: uuid.UUID, db: Db, user: CurrentUser):
     session = owned_session(db, user, session_id)
+    if session.session_type == "testing":
+        result = stop_testing_session(db, session)
+        audit(db, user, "lecture.testing_stopped", "lecture_session", session.id)
+        db.commit()
+        return result
     if session.status in (LectureStatus.ATTENDANCE_COLLECTION, LectureStatus.ATTENDANCE_FINALIZED):
         previous_status = session.status
         session.status = LectureStatus.INTERRUPTED
@@ -1295,7 +1584,10 @@ def faculty_lecture_history(db: Db, user: CurrentUser, subject_id: uuid.UUID | N
         .join(Division, Division.id == LectureSession.division_id)
         .join(Subject, Subject.id == LectureSession.subject_id)
         .outerjoin(LectureReport, LectureReport.lecture_session_id == LectureSession.id)
-        .filter(LectureSession.status.in_([LectureStatus.REPORT_GENERATED, LectureStatus.COMPLETED, LectureStatus.INTERRUPTED]))
+        .filter(
+            LectureSession.session_type == "scheduled",
+            LectureSession.status.in_([LectureStatus.REPORT_GENERATED, LectureStatus.COMPLETED, LectureStatus.INTERRUPTED]),
+        )
     )
     if user.role == Role.FACULTY:
         faculty = faculty_profile(db, user)
@@ -1357,10 +1649,31 @@ def faculty_lecture_history(db: Db, user: CurrentUser, subject_id: uuid.UUID | N
     return result
 
 
+@router.get("/faculty/testing-sessions")
+def get_faculty_testing_sessions(db: Db, user: CurrentUser):
+    return list_testing_sessions(db, user)
+
+
+@router.get("/faculty/testing-sessions/{session_id}")
+def get_faculty_testing_session_detail(session_id: uuid.UUID, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    if session.session_type != "testing":
+        raise HTTPException(404, "Testing session not found")
+    return {
+        "session": session_payload(db, session),
+        "testing_summary": testing_session_summary(db, session),
+    }
+
+
 @router.get("/faculty/reports")
 def faculty_reports(db: Db, user: CurrentUser, subject_id: uuid.UUID | None = None,
                    division_id: uuid.UUID | None = None):
-    query = db.query(LectureSession).join(LectureReport, LectureReport.lecture_session_id == LectureSession.id).join(Division, Division.id == LectureSession.division_id).filter(LectureSession.status == LectureStatus.REPORT_GENERATED)
+    query = (
+        db.query(LectureSession)
+        .join(LectureReport, LectureReport.lecture_session_id == LectureSession.id)
+        .join(Division, Division.id == LectureSession.division_id)
+        .filter(LectureSession.session_type == "scheduled", LectureSession.status == LectureStatus.REPORT_GENERATED)
+    )
     if user.role == Role.FACULTY:
         faculty = faculty_profile(db, user)
         query = query.filter(LectureSession.faculty_id == faculty.id)
@@ -1374,3 +1687,84 @@ def faculty_reports(db: Db, user: CurrentUser, subject_id: uuid.UUID | None = No
         query = query.filter(LectureSession.division_id == division_id)
     sessions = query.order_by(LectureSession.scheduled_at.desc()).all()
     return batch_report_payloads(db, sessions)
+
+
+@router.post("/recognition/identify")
+def identify_student_route(
+    body: DivisionIdentifyInput,
+    db: Db,
+    user: User = Depends(require_roles(Role.ADMIN, Role.HOD, Role.FACULTY)),
+):
+    division = db.get(Division, body.division_id)
+    if not division:
+        raise HTTPException(404, "Division not found")
+    if user.role == Role.HOD:
+        if division.department_id != scoped_department(user, db):
+            raise HTTPException(403, "Division is outside your assigned department")
+    elif user.role == Role.FACULTY:
+        faculty = faculty_profile(db, user)
+        assigned = (
+            db.query(TimetableEntry.id)
+            .filter(TimetableEntry.faculty_id == faculty.id, TimetableEntry.division_id == division.id, TimetableEntry.active.is_(True))
+            .first()
+            or db.query(FacultySubjectAssignment.id)
+            .filter(FacultySubjectAssignment.faculty_id == faculty.id, FacultySubjectAssignment.division_id == division.id)
+            .first()
+        )
+        if not assigned:
+            raise HTTPException(403, "Division is not assigned to your timetable")
+    return identify_student_in_division(db, division.id, body.image, batch_id=body.batch_id)
+
+
+@router.post("/faculty/lectures/{session_id}/recognize-attendance")
+def recognize_lecture_attendance(
+    session_id: uuid.UUID,
+    body: ClassroomRecognizeInput,
+    db: Db,
+    user: CurrentUser,
+):
+    session = owned_session(db, user, session_id)
+    require_scheduled_session(session)
+    if session.status != LectureStatus.ATTENDANCE_COLLECTION:
+        raise HTTPException(409, "Face recognition attendance can only run during attendance collection")
+    result = recognize_classroom_frames(
+        db,
+        session.division_id,
+        body.frames,
+        min_confirmations=body.min_confirmations,
+    )
+    now = datetime.now(timezone.utc)
+    confirmed_ids = [uuid.UUID(str(item["student_id"])) for item in result["confirmed_students"]]
+    newly_marked: list[str] = []
+    if confirmed_ids:
+        existing_records = {
+            rec.student_id: rec
+            for rec in db.query(AttendanceRecord)
+            .filter(AttendanceRecord.lecture_session_id == session.id, AttendanceRecord.student_id.in_(confirmed_ids))
+            .all()
+        }
+        for sid in confirmed_ids:
+            rec = existing_records.get(sid)
+            if rec is None:
+                db.add(
+                    AttendanceRecord(
+                        lecture_session_id=session.id,
+                        student_id=sid,
+                        status=AttendanceStatus.PRESENT,
+                        recognized_at=now,
+                        source="face_recognition",
+                    )
+                )
+                newly_marked.append(str(sid))
+            elif rec.source != "manual" and rec.status not in (AttendanceStatus.PRESENT, AttendanceStatus.MANUAL_PRESENT):
+                rec.status = AttendanceStatus.PRESENT
+                rec.recognized_at = now
+                rec.source = "face_recognition"
+                newly_marked.append(str(sid))
+    audit(db, user, "attendance.face_recognized", "lecture_session", session.id)
+    db.commit()
+    return {
+        **result,
+        "newly_marked_student_ids": newly_marked,
+        "attendance": attendance_report(db, session),
+    }

@@ -377,6 +377,14 @@ def test_admin_timetable_conflicts_and_hod_readonly(client):
     assert "password" not in registered.json()
     login = api.post("/api/auth/login", json={"email": "saritasthummar@charusat.ac.in", "password": "saritasthummar@2026", "role": "faculty"})
     assert login.status_code == 200
+    slot_catalog = api.get("/api/timetable/slots", headers=admin_headers)
+    assert slot_catalog.status_code == 200
+    assert any(b["starts_at"] == "11:10" and b["ends_at"] == "12:10" for b in slot_catalog.json()["breaks"])
+    assert any(s["starts_at"] == "12:10" and s["ends_at"] == "13:10" for s in slot_catalog.json()["slots"])
+    break_theory = {**slot, "faculty_id": ids["faculty"], "starts_at": "11:10:00", "ends_at": "12:10:00"}
+    assert api.post("/api/timetable", headers=admin_headers, json=break_theory).status_code == 422
+    noon_theory = {**slot, "faculty_id": ids["faculty"], "starts_at": "12:10:00", "ends_at": "13:10:00"}
+    assert api.post("/api/timetable", headers=admin_headers, json=noon_theory).status_code == 201
     hod_login = api.post("/api/auth/login", json={"email": "hod-tt@example.com", "password": "hod-tt-password", "role": "hod"})
     assert hod_login.status_code == 200
 

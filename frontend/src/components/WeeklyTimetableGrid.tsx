@@ -18,14 +18,14 @@ export type GridEntry = {
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const SLOTS = [
-  ['09:10', '10:10', '9:10 – 10:10 AM', ''],
-  ['10:10', '11:10', '10:10 – 11:10 AM', ''],
-  ['11:10', '12:10', '11:10 AM – 12:10 PM', ''],
-  ['12:10', '13:10', 'Lunch Break', 'break'],
-  ['13:10', '14:10', '1:10 – 2:10 PM', ''],
-  ['14:10', '14:20', 'Short Break', 'break'],
-  ['14:20', '15:20', '2:20 – 3:20 PM', ''],
-  ['15:20', '16:20', '3:20 – 4:20 PM', ''],
+  ['09:10', '10:10', '9:10 – 10:10 AM', '', ''],
+  ['10:10', '11:10', '10:10 – 11:10 AM', '', ''],
+  ['11:10', '12:10', '11:10 AM – 12:10 PM', 'break', 'Lunch Break'],
+  ['12:10', '13:10', '12:10 – 1:10 PM', '', ''],
+  ['13:10', '14:10', '1:10 – 2:10 PM', '', ''],
+  ['14:10', '14:20', '2:10 – 2:20 PM', 'break', 'Short Break'],
+  ['14:20', '15:20', '2:20 – 3:20 PM', '', ''],
+  ['15:20', '16:20', '3:20 – 4:20 PM', '', ''],
 ]
 
 // Display abbreviations for the supplied course catalog. Unknown courses use their title initials.
@@ -45,19 +45,50 @@ function facultyShort(entry: GridEntry) {
 function matches(entry: GridEntry, day: number, start: string, end: string) {
   return entry.day_of_week === day && entry.starts_at.slice(0, 5) < end && entry.ends_at.slice(0, 5) > start
 }
-function SessionCell({ entry, start }: { entry: GridEntry; start: string }) {
+function SessionCell({
+  entry,
+  start,
+  onSelect,
+}: {
+  entry: GridEntry
+  start: string
+  onSelect?: (entry: GridEntry) => void
+}) {
   const practical = ['practical', 'laboratory'].includes(entry.lecture_type ?? '')
   const continued = entry.starts_at.slice(0, 5) < start
-  return <div className={`rounded-md border px-1.5 py-1.5 text-[11px] leading-[1.3] sm:text-xs ${practical ? 'border-[#cbded1] bg-[#edf5ef]' : 'border-[#ead3da] bg-[#fbf0f3]'}`}>
-    <div className="break-words font-bold text-[#800020]">{entry.subject_code || '—'}</div>
-    <div className="font-semibold text-[#263b31]">{shortForm(entry)}{practical ? ' (P)' : ''}</div>
-    <div className="text-[#475569]">{entry.room || '—'}</div>
-    <div className="font-medium text-[#334155]">{entry.batch ? `${entry.batch} — ` : ''}{facultyShort(entry)}</div>
-    {continued && <div className="text-[10px] text-[#64748B]">Continued</div>}
-  </div>
+  const cardClasses = `w-full text-left rounded-md border px-1.5 py-1.5 text-[11px] leading-[1.3] sm:text-xs transition ${
+    practical ? 'border-[#cbded1] bg-[#edf5ef]' : 'border-[#ead3da] bg-[#fbf0f3]'
+  } ${onSelect ? 'cursor-pointer hover:ring-2 hover:ring-[#800020]/35 hover:shadow-xs' : ''}`
+
+  const content = (
+    <>
+      <div className="break-words font-bold text-[#800020]">{entry.subject_code || '—'}</div>
+      <div className="font-semibold text-[#263b31]">{shortForm(entry)}{practical ? ' (P)' : ''}</div>
+      <div className="text-[#475569]">{entry.room || '—'}</div>
+      <div className="font-medium text-[#334155]">{entry.batch ? `${entry.batch} — ` : ''}{facultyShort(entry)}</div>
+      {continued && <div className="text-[10px] text-[#64748B]">Continued</div>}
+    </>
+  )
+
+  if (onSelect) {
+    return (
+      <button type="button" onClick={() => onSelect(entry)} className={cardClasses}>
+        {content}
+      </button>
+    )
+  }
+  return <div className={cardClasses}>{content}</div>
 }
 
-const WeeklyTimetableGrid = memo(function WeeklyTimetableGrid({ entries, caption }: { entries: GridEntry[]; caption?: string }) {
+const WeeklyTimetableGrid = memo(function WeeklyTimetableGrid({
+  entries,
+  caption,
+  onSelectEntry,
+}: {
+  entries: GridEntry[]
+  caption?: string
+  onSelectEntry?: (entry: GridEntry) => void
+}) {
   const [day, setDay] = useState(0)
   const subjects = useMemo(
     () =>
@@ -88,13 +119,13 @@ const WeeklyTimetableGrid = memo(function WeeklyTimetableGrid({ entries, caption
         <th scope="col" className="w-[18%] border border-[#a84b60] px-1.5 py-2 text-xs sm:w-[13%]">Time</th>
         {days.map(d => <th key={d} scope="col" className="border border-[#a84b60] px-1 py-2 text-center text-xs font-bold tracking-wide" title={DAYS[d]}>{DAYS[d].slice(0, 3).toUpperCase()}</th>)}
       </tr></thead>
-      <tbody>{SLOTS.map(([start, , label, kind]) => <tr key={start}>
+      <tbody>{SLOTS.map(([start, , label, kind, breakLabel]) => <tr key={start}>
         <th scope="row" className={`border border-[#dce3df] px-1.5 py-2 text-[11px] font-semibold leading-tight sm:text-xs ${kind ? 'bg-[#f8edcf] text-[#75541e]' : 'bg-[#f4f6f3] text-[#334155]'}`}>{label}</th>
-        {kind ? <td colSpan={days.length} className="border border-[#e9d9aa] bg-[#fbf1d9] px-2 py-2 text-center text-xs font-bold text-[#76551e]">{label}</td> :
+        {kind ? <td colSpan={days.length} className="border border-[#e9d9aa] bg-[#fbf1d9] px-2 py-2 text-center text-xs font-bold text-[#76551e]">{breakLabel || label}</td> :
           days.map(d => {
             const sessions = slotGrid.get(`${d}-${start}`) ?? []
             return <td key={d} className="border border-[#dce3df] bg-white p-1 align-top">
-              {sessions.length ? <div className="space-y-1">{sessions.map(entry => <SessionCell key={entry.id} entry={entry} start={start} />)}</div> :
+              {sessions.length ? <div className="space-y-1">{sessions.map(entry => <SessionCell key={entry.id} entry={entry} start={start} onSelect={onSelectEntry} />)}</div> :
                 <div className="py-2 text-center text-xs text-[#a1aaa5]">—</div>}
             </td>
           })}
