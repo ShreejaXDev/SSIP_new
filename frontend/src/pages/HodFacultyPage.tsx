@@ -1,9 +1,10 @@
+import { useQuery } from '@tanstack/react-query'
 import { Eye, GraduationCap } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Card, Notice } from '../components/FormBits'
-import { EmptyState, LoadingState, Modal, PageHeader, SearchBar, StatusBadge } from '../components/ui'
-import { api } from '../services/api'
+import { CardGridSkeleton, EmptyState, Modal, PageHeader, SearchBar, StatusBadge } from '../components/ui'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Faculty = {
   id: string
@@ -23,19 +24,18 @@ type Faculty = {
 const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 
 export default function HodFacultyPage() {
-  const [faculty, setFaculty] = useState<Faculty[]>([])
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Faculty | null>(null)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    api
-      .get<Faculty[]>('/hod/faculty')
-      .then(({ data }) => setFaculty(data))
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
-  }, [])
+  const { data, isPending, error: queryError } = useQuery({
+    queryKey: queryKeys.hodFaculty,
+    queryFn: () => fetchGet<Faculty[]>('/hod/faculty'),
+    staleTime: DIRECTORY_STALE_MS,
+  })
+
+  const faculty = data ?? []
+  const loading = isPending && !data
+  const error = queryError ? errorMessage(queryError) : ''
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -67,7 +67,7 @@ export default function HodFacultyPage() {
       />
 
       {loading ? (
-        <LoadingState message="Loading department faculty…" rows={4} />
+        <CardGridSkeleton cards={4} />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={GraduationCap}

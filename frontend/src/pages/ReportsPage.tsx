@@ -1,5 +1,6 @@
+import { useQuery } from '@tanstack/react-query'
 import { BarChart3, CheckCircle2, FileText, Users, XCircle } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Bar,
@@ -19,19 +20,21 @@ import {
 import { Card, Notice, SelectField } from '../components/FormBits'
 import {
   ChartCard,
+  DashboardSkeleton,
   DashboardStatCard,
   DataTable,
   EmptyState,
   FilterPanel,
-  LoadingState,
   PageHeader,
+  Pagination,
   SearchBar,
   StatusBadge,
   statusToneFor,
 } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
-import { api } from '../services/api'
+import { preloadRoute } from '../routePages'
 import { errorMessage } from '../services/errors'
+import { SUMMARY_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type ReportStudent = {
   student_id: string
@@ -61,25 +64,27 @@ type LectureReport = {
 }
 
 const chartColors = ['#15803D', '#B45309', '#991B1B', '#94A3B8']
+const REPORTS_PAGE_SIZE = 10
+const STUDENTS_PAGE_SIZE = 15
 
 export default function ReportsPage() {
-  const [reports, setReports] = useState<LectureReport[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
   const [subjectFilter, setSubjectFilter] = useState('')
   const [divisionFilter, setDivisionFilter] = useState('')
   const [studentSearch, setStudentSearch] = useState('')
+  const [reportsPage, setReportsPage] = useState(1)
+  const [studentsPage, setStudentsPage] = useState(1)
   const navigate = useNavigate()
   const { user } = useAuth()
   const base = user?.role === 'hod' ? '/hod' : '/faculty'
 
-  useEffect(() => {
-    api
-      .get<LectureReport[]>('/faculty/reports')
-      .then(({ data }) => setReports(data))
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
-  }, [])
+  const reportsQ = useQuery({
+    queryKey: queryKeys.facultyReports,
+    queryFn: () => fetchGet<LectureReport[]>('/faculty/reports'),
+    staleTime: SUMMARY_STALE_MS,
+  })
+  const reports = reportsQ.data ?? []
+  const loading = reportsQ.isPending && !reportsQ.data
+  const error = reportsQ.error ? errorMessage(reportsQ.error) : ''
 
   const subjects = useMemo(
     () => [...new Map(reports.map((r) => [r.subject_id, r.subject_name])).entries()],
@@ -147,6 +152,20 @@ export default function ReportsPage() {
     )
   }, [filteredReports, studentSearch])
 
+  const reportsTotalPages = Math.max(1, Math.ceil(filteredReports.length / REPORTS_PAGE_SIZE))
+  const currentReportsPage = Math.min(reportsPage, reportsTotalPages)
+  const paginatedReports = filteredReports.slice(
+    (currentReportsPage - 1) * REPORTS_PAGE_SIZE,
+    currentReportsPage * REPORTS_PAGE_SIZE,
+  )
+
+  const studentsTotalPages = Math.max(1, Math.ceil(studentRows.length / STUDENTS_PAGE_SIZE))
+  const currentStudentsPage = Math.min(studentsPage, studentsTotalPages)
+  const paginatedStudentRows = studentRows.slice(
+    (currentStudentsPage - 1) * STUDENTS_PAGE_SIZE,
+    currentStudentsPage * STUDENTS_PAGE_SIZE,
+  )
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -159,7 +178,7 @@ export default function ReportsPage() {
       {error && <Notice tone="error">{error}</Notice>}
 
       {loading ? (
-        <LoadingState message="Loading lecture reports…" rows={4} />
+        <DashboardSkeleton cards={5} charts={3} />
       ) : reports.length === 0 ? (
         <EmptyState
           icon={FileText}
@@ -172,7 +191,11 @@ export default function ReportsPage() {
             <SelectField
               label="Subject"
               value={subjectFilter}
-              onChange={(e) => setSubjectFilter(e.target.value)}
+              onChange={(e) => {
+                setSubjectFilter(e.target.value)
+                setReportsPage(1)
+                setStudentsPage(1)
+              }}
               className="w-full sm:w-56"
             >
               <option value="">All subjects</option>
@@ -185,7 +208,11 @@ export default function ReportsPage() {
             <SelectField
               label="Division"
               value={divisionFilter}
-              onChange={(e) => setDivisionFilter(e.target.value)}
+              onChange={(e) => {
+                setDivisionFilter(e.target.value)
+                setReportsPage(1)
+                setStudentsPage(1)
+              }}
               className="w-full sm:w-44"
             >
               <option value="">All divisions</option>
@@ -296,7 +323,7 @@ export default function ReportsPage() {
                 </tr>
               }
             >
-              {filteredReports.map((report) => (
+              {paginatedReports.map((report) => (
                 <tr key={report.lecture_session_id} className="hover:bg-[#FAF9F6]">
                   <td className="px-4 py-3 text-xs font-medium text-[#475569]">
                     {new Date(report.scheduled_at).toLocaleDateString()}
@@ -318,6 +345,7 @@ export default function ReportsPage() {
                     <button
                       type="button"
                       className="text-xs font-bold text-[#800020] hover:underline cursor-pointer"
+                      onMouseEnter={() => preloadRoute(`${base}/reports/${report.lecture_session_id}`)}
                       onClick={() => navigate(`${base}/reports/${report.lecture_session_id}`)}
                     >
                       Open Report →
@@ -326,6 +354,12 @@ export default function ReportsPage() {
                 </tr>
               ))}
             </DataTable>
+            <Pagination
+              page={currentReportsPage}
+              totalPages={reportsTotalPages}
+              totalItems={filteredReports.length}
+              onPageChange={setReportsPage}
+            />
           </Card>
 
           <Card>
@@ -338,7 +372,10 @@ export default function ReportsPage() {
               </div>
               <SearchBar
                 value={studentSearch}
-                onChange={setStudentSearch}
+                onChange={(val) => {
+                  setStudentSearch(val)
+                  setStudentsPage(1)
+                }}
                 placeholder="Search student, roll, enrollment…"
                 className="w-full sm:w-72"
               />
@@ -357,10 +394,13 @@ export default function ReportsPage() {
                 </tr>
               }
             >
-              {studentRows.map(({ report, student }) => (
+              {paginatedStudentRows.map(({ report, student }) => (
                 <tr
                   key={`${report.lecture_session_id}-${student.student_id}`}
                   className="cursor-pointer hover:bg-[#FAF9F6]"
+                  onMouseEnter={() =>
+                    preloadRoute(`${base}/reports/${report.lecture_session_id}/students/${student.student_id}`)
+                  }
                   onClick={() => navigate(`${base}/reports/${report.lecture_session_id}/students/${student.student_id}`)}
                 >
                   <td className="px-4 py-3">
@@ -397,6 +437,12 @@ export default function ReportsPage() {
                 </tr>
               ))}
             </DataTable>
+            <Pagination
+              page={currentStudentsPage}
+              totalPages={studentsTotalPages}
+              totalItems={studentRows.length}
+              onPageChange={setStudentsPage}
+            />
           </Card>
         </>
       )}

@@ -1,12 +1,14 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Camera, CheckCircle2, Clock, Radio, Users } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Card, Field, Notice, primaryButton, secondaryButton } from '../components/FormBits'
-import { ConfirmationDialog, LoadingState, PageHeader, StatusBadge, statusToneFor } from '../components/ui'
+import { ConfirmationDialog, DashboardSkeleton, PageHeader, StatusBadge, statusToneFor } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
-import type { TimetableItem } from './FacultyDashboardPage'
+import { queryKeys } from '../services/queries'
+import { useTimetable } from './FacultyDashboardPage'
 
 type LectureSession = {
   id: string
@@ -52,81 +54,18 @@ function localDateString() {
   return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
 }
 
-export default function ClassroomPage() {
-  const { entryId } = useParams()
-  const navigate = useNavigate()
-  const { user } = useAuth()
-  const base = user?.role === 'hod' ? '/hod' : '/faculty'
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const streamRef = useRef<MediaStream | null>(null)
-  const finalizedAutomatically = useRef('')
-
-  const [entry, setEntry] = useState<TimetableItem | null>(null)
-  const [session, setSession] = useState<LectureSession | null>(null)
-  const [attendance, setAttendance] = useState<Attendance | null>(null)
-  const [topic, setTopic] = useState('')
-  const [now, setNow] = useState(Date.now())
-  const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [cameraError, setCameraError] = useState('')
-  const [confirmEndOpen, setConfirmEndOpen] = useState(false)
-
-  const seconds = secondsRemaining(session?.started_at ?? null, now)
-  const cameraActive =
-    !!session && ['attendance_collection', 'attendance_finalized', 'engagement_monitoring'].includes(session.status)
-
-  const refreshSession = useCallback(async (id: string) => {
-    const { data } = await api.get<{ session: LectureSession; attendance: Attendance }>(`/faculty/lectures/${id}`)
-    setSession(data.session)
-    setAttendance(data.attendance)
-  }, [])
-
-  useEffect(() => {
-    let alive = true
-    async function load() {
-      setLoading(true)
-      setError('')
-      try {
-        const timetable = await api.get<TimetableItem[]>('/faculty/timetable')
-        const selected = timetable.data.find((item) => item.id === entryId)
-        if (!selected) throw new Error('Assigned timetable entry not found.')
-        if (!alive) return
-        setEntry(selected)
-        const today = localDateString()
-        try {
-          const existing = await api.get<{ session: LectureSession; attendance: Attendance }>(
-            `/faculty/timetable/${selected.id}/session`,
-            { params: { scheduled_date: today } },
-          )
-          if (alive) {
-            setSession(existing.data.session)
-            setAttendance(existing.data.attendance)
-          }
-        } catch (reason) {
-          if (
-            !(
-              reason &&
-              typeof reason === 'object' &&
-              'response' in reason &&
-              (reason as { response?: { status?: number } }).response?.status === 404
-            )
-          ) {
-            throw reason
-          }
-        }
-      } catch (reason) {
-        if (alive) setError(errorMessage(reason))
-      } finally {
-        if (alive) setLoading(false)
-      }
-    }
-    void load()
-    return () => {
-      alive = false
-    }
-  }, [entryId])
+function AttendanceCountdown({
+  startedAt,
+  onExpire,
+  onReadyChange,
+}: {
+  startedAt: string | null
+  onExpire: () => void
+  onReadyChange: (ready: boolean) => void
+}) {
+  const [now, setNow] = useState(() => Date.now())
+  const seconds = secondsRemaining(startedAt, now)
+  const expiredRef = useRef(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -134,12 +73,118 @@ export default function ClassroomPage() {
   }, [])
 
   useEffect(() => {
-    if (!session?.id) return
+    onReadyChange(seconds === 0)
+    if (seconds === 0 && !expiredRef.current) {
+      expiredRef.current = true
+      onExpire()
+    }
+  }, [seconds, onExpire, onReadyChange])
+
+  return (
+    <div className="flex items-center gap-2 rounded-xl border border-[#F8C8D1] bg-[#FDF2F4] px-3.5 py-2 text-[#800020]">
+      <Clock className="size-4" />
+      <span className="font-mono text-lg font-extrabold tabular-nums">
+        {String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}
+      </span>
+    </div>
+  )
+}
+
+export default function ClassroomPage() {
+  const { entryId } = useParams()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { user } = useAuth()
+  const base = user?.role === 'hod' ? '/hod' : '/faculty'
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const finalizedAutomatically = useRef('')
+
+  const { items: timetableItems, loading: timetableLoading, error: timetableError } = useTimetable()
+  const entry = useMemo(() => timetableItems.find((item) => item.id === entryId) ?? null, [timetableItems, entryId])
+
+  const [session, setSession] = useState<LectureSession | null>(null)
+  const [attendance, setAttendance] = useState<Attendance | null>(null)
+  const [topic, setTopic] = useState('')
+  const [canFinalize, setCanFinalize] = useState(false)
+  const [sessionLoading, setSessionLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [cameraError, setCameraError] = useState('')
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false)
+
+  const cameraActive =
+    !!session && ['attendance_collection', 'attendance_finalized', 'engagement_monitoring'].includes(session.status)
+  const terminal = !!session && ['report_generated', 'completed', 'interrupted'].includes(session.status)
+  const loading = timetableLoading || sessionLoading
+
+  const refreshSession = useCallback(async (id: string) => {
+    const { data } = await api.get<{ session: LectureSession; attendance: Attendance }>(`/faculty/lectures/${id}`)
+    setSession(data.session)
+    setAttendance(data.attendance)
+  }, [])
+
+  const invalidateSummaries = useCallback(() => {
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.facultyDashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.hodDashboard }),
+      queryClient.invalidateQueries({ queryKey: ['faculty', 'history'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.facultyReports }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.adminDashboard }),
+    ])
+  }, [queryClient])
+
+  useEffect(() => {
+    if (timetableLoading) return
+    if (!entry) {
+      setSessionLoading(false)
+      if (!timetableError) setError('Assigned timetable entry not found.')
+      return
+    }
+    let alive = true
+    setSessionLoading(true)
+    setError('')
+    const today = localDateString()
+    api
+      .get<{ session: LectureSession; attendance: Attendance }>(`/faculty/timetable/${entry.id}/session`, {
+        params: { scheduled_date: today },
+      })
+      .then((existing) => {
+        if (alive) {
+          setSession(existing.data.session)
+          setAttendance(existing.data.attendance)
+        }
+      })
+      .catch((reason) => {
+        if (
+          alive &&
+          !(
+            reason &&
+            typeof reason === 'object' &&
+            'response' in reason &&
+            (reason as { response?: { status?: number } }).response?.status === 404
+          )
+        ) {
+          setError(errorMessage(reason))
+        }
+      })
+      .finally(() => {
+        if (alive) setSessionLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [entry, timetableLoading, timetableError])
+
+  useEffect(() => {
+    if (!session?.id || terminal) return
     const poll = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
       void refreshSession(session.id).catch((reason) => setError(errorMessage(reason)))
     }, 5000)
     return () => window.clearInterval(poll)
-  }, [session?.id, refreshSession])
+  }, [session?.id, terminal, refreshSession])
 
   useEffect(() => {
     if (!cameraActive) return
@@ -193,6 +238,7 @@ export default function ClassroomPage() {
       setSession(data)
       setTopic('')
       await refreshSession(data.id)
+      invalidateSummaries()
     } catch (reason) {
       setError(errorMessage(reason))
     } finally {
@@ -221,6 +267,7 @@ export default function ClassroomPage() {
         setAttendance(data)
         const monitoring = await api.post<LectureSession>(`/faculty/lectures/${session.id}/start-engagement`)
         setSession(monitoring.data)
+        invalidateSummaries()
         setNotice(
           automatic
             ? 'Attendance window closed. Attendance is finalized; engagement phase is open.'
@@ -232,15 +279,15 @@ export default function ClassroomPage() {
         setBusy(false)
       }
     },
-    [session],
+    [session, invalidateSummaries],
   )
 
-  useEffect(() => {
-    if (session?.status === 'attendance_collection' && seconds === 0 && finalizedAutomatically.current !== session.id) {
+  const handleTimerExpire = useCallback(() => {
+    if (session?.status === 'attendance_collection' && finalizedAutomatically.current !== session.id) {
       finalizedAutomatically.current = session.id
       void finalizeAttendance(true)
     }
-  }, [session?.id, session?.status, seconds, finalizeAttendance])
+  }, [session?.id, session?.status, finalizeAttendance])
 
   async function endLecture() {
     if (!session) return
@@ -251,6 +298,8 @@ export default function ClassroomPage() {
         `/faculty/lectures/${session.id}/end`,
       )
       setConfirmEndOpen(false)
+      invalidateSummaries()
+      void queryClient.invalidateQueries({ queryKey: queryKeys.lectureReport(session.id) })
       if (data.report) navigate(`${base}/reports/${session.id}`, { replace: true })
       else {
         setSession(data.session)
@@ -263,8 +312,6 @@ export default function ClassroomPage() {
       setBusy(false)
     }
   }
-
-  const terminal = session && ['report_generated', 'completed', 'interrupted'].includes(session.status)
 
   return (
     <div className="space-y-6">
@@ -281,11 +328,11 @@ export default function ClassroomPage() {
         }
       />
 
-      {error && <Notice tone="error">{error}</Notice>}
+      {error || timetableError ? <Notice tone="error">{error || timetableError}</Notice> : null}
       {notice && <Notice tone="success">{notice}</Notice>}
 
       {loading ? (
-        <LoadingState message="Loading classroom session…" rows={4} />
+        <DashboardSkeleton cards={3} charts={0} />
       ) : (
         entry && (
           <>
@@ -355,12 +402,11 @@ export default function ClassroomPage() {
                         </div>
                       </div>
                       {session.status === 'attendance_collection' && (
-                        <div className="flex items-center gap-2 rounded-xl border border-[#F8C8D1] bg-[#FDF2F4] px-3.5 py-2 text-[#800020]">
-                          <Clock className="size-4" />
-                          <span className="font-mono text-lg font-extrabold tabular-nums">
-                            {String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}
-                          </span>
-                        </div>
+                        <AttendanceCountdown
+                          startedAt={session.started_at}
+                          onExpire={handleTimerExpire}
+                          onReadyChange={setCanFinalize}
+                        />
                       )}
                     </div>
 
@@ -404,11 +450,11 @@ export default function ClassroomPage() {
                         <button
                           type="button"
                           className={primaryButton}
-                          disabled={seconds > 0 || busy}
+                          disabled={!canFinalize || busy}
                           onClick={() => void finalizeAttendance(false)}
                         >
                           <CheckCircle2 className="size-4" />
-                          {seconds > 0 ? `Finalize in ${Math.ceil(seconds / 60)}m` : 'Finalize Attendance'}
+                          {canFinalize ? 'Finalize Attendance' : 'Finalizes after 5m'}
                         </button>
                       )}
                     </div>

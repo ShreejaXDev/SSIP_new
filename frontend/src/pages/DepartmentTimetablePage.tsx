@@ -1,10 +1,11 @@
+import { useQuery } from '@tanstack/react-query'
 import { CalendarDays } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import WeeklyTimetableGrid, { type GridEntry } from '../components/WeeklyTimetableGrid'
 import { Notice, SelectField } from '../components/FormBits'
-import { EmptyState, FilterPanel, LoadingState, PageHeader } from '../components/ui'
-import { api } from '../services/api'
+import { EmptyState, FilterPanel, PageHeader, TimetableSkeleton } from '../components/ui'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, REFERENCE_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Division = { id: string; name: string; academic_year_id: string; semester_id: string }
 type Year = { id: string; label: string }
@@ -12,40 +13,26 @@ type Semester = { id: string; number: number; name: string }
 type Entry = GridEntry & { division_id: string; academic_year_id: string }
 
 export default function DepartmentTimetablePage() {
-  const [divisions, setDivisions] = useState<Division[]>([])
-  const [years, setYears] = useState<Year[]>([])
-  const [semesters, setSemesters] = useState<Semester[]>([])
-  const [entries, setEntries] = useState<Entry[]>([])
   const [divisionId, setDivisionId] = useState('')
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
 
-  async function refresh() {
-    setLoading(true)
-    setError('')
-    try {
-      const [d, y, s, t] = await Promise.all([
-        api.get<Division[]>('/divisions'),
-        api.get<Year[]>('/academic-years'),
-        api.get<Semester[]>('/semesters'),
-        api.get<Entry[]>('/timetable'),
-      ])
-      setDivisions(d.data)
-      setYears(y.data)
-      setSemesters(s.data)
-      setEntries(t.data)
-      const preferred = d.data.find((item) => item.name === '6CE1') ?? d.data[0]
-      if (preferred) setDivisionId((current) => current || preferred.id)
-    } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setLoading(false)
-    }
-  }
+  const divQ = useQuery({ queryKey: queryKeys.divisions, queryFn: () => fetchGet<Division[]>('/divisions'), staleTime: REFERENCE_STALE_MS })
+  const yearQ = useQuery({ queryKey: queryKeys.academicYears, queryFn: () => fetchGet<Year[]>('/academic-years'), staleTime: REFERENCE_STALE_MS })
+  const semQ = useQuery({ queryKey: queryKeys.semesters, queryFn: () => fetchGet<Semester[]>('/semesters'), staleTime: REFERENCE_STALE_MS })
+  const entriesQ = useQuery({ queryKey: queryKeys.timetable(), queryFn: () => fetchGet<Entry[]>('/timetable'), staleTime: DIRECTORY_STALE_MS })
+
+  const divisions = divQ.data ?? []
+  const years = yearQ.data ?? []
+  const semesters = semQ.data ?? []
+  const entries = entriesQ.data ?? []
+  const loading = (entriesQ.isPending && !entriesQ.data) || (divQ.isPending && !divQ.data)
+  const firstErr = divQ.error || yearQ.error || semQ.error || entriesQ.error
+  const error = firstErr ? errorMessage(firstErr) : ''
 
   useEffect(() => {
-    void refresh()
-  }, [])
+    if (divisionId || divisions.length === 0) return
+    const preferred = divisions.find((item) => item.name === '6CE1') ?? divisions[0]
+    if (preferred) setDivisionId(preferred.id)
+  }, [divisions, divisionId])
 
   const selected = divisions.find((item) => item.id === divisionId)
   const year = years.find((item) => item.id === selected?.academic_year_id)
@@ -80,7 +67,7 @@ export default function DepartmentTimetablePage() {
         </div>
       </FilterPanel>
       {loading ? (
-        <LoadingState message="Loading department timetable…" rows={4} />
+        <TimetableSkeleton />
       ) : visible.length === 0 ? (
         <EmptyState icon={CalendarDays} title="No timetable entries" description="The department timetable will appear here after Admin publishes lecture assignments." />
       ) : (

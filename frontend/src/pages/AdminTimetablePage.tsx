@@ -1,10 +1,12 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarDays, Pencil, PlusCircle, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import WeeklyTimetableGrid, { type GridEntry } from '../components/WeeklyTimetableGrid'
 import { Card, Field, Notice, SelectField, primaryButton, secondaryButton } from '../components/FormBits'
-import { ConfirmationDialog, DataTable, EmptyState, FilterPanel, LoadingState, PageHeader, StatusBadge } from '../components/ui'
+import { ConfirmationDialog, DataTable, EmptyState, FilterPanel, PageHeader, StatusBadge, TimetableSkeleton } from '../components/ui'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, REFERENCE_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Division = { id: string; name: string; academic_year_id: string; semester_id: string }
 type Year = { id: string; label: string }
@@ -40,21 +42,52 @@ const blank = {
 }
 
 export default function AdminTimetablePage() {
-  const [divisions, setDivisions] = useState<Division[]>([])
-  const [years, setYears] = useState<Year[]>([])
-  const [semesters, setSemesters] = useState<Semester[]>([])
-  const [faculty, setFaculty] = useState<Faculty[]>([])
-  const [subjects, setSubjects] = useState<Subject[]>([])
-  const [entries, setEntries] = useState<Entry[]>([])
-  const [slots, setSlots] = useState<SlotCatalog | null>(null)
+  const queryClient = useQueryClient()
   const [divisionFilter, setDivisionFilter] = useState('')
   const [form, setForm] = useState(blank)
   const [editing, setEditing] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<Entry | null>(null)
-  const [error, setError] = useState('')
+  const [mutationError, setMutationError] = useState('')
   const [notice, setNotice] = useState('')
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+
+  const divQ = useQuery({ queryKey: queryKeys.divisions, queryFn: () => fetchGet<Division[]>('/divisions'), staleTime: REFERENCE_STALE_MS })
+  const yearQ = useQuery({ queryKey: queryKeys.academicYears, queryFn: () => fetchGet<Year[]>('/academic-years'), staleTime: REFERENCE_STALE_MS })
+  const semQ = useQuery({ queryKey: queryKeys.semesters, queryFn: () => fetchGet<Semester[]>('/semesters'), staleTime: REFERENCE_STALE_MS })
+  const facQ = useQuery({ queryKey: queryKeys.adminFaculty, queryFn: () => fetchGet<Faculty[]>('/admin/faculty'), staleTime: DIRECTORY_STALE_MS })
+  const subjQ = useQuery({ queryKey: queryKeys.subjects, queryFn: () => fetchGet<Subject[]>('/subjects'), staleTime: REFERENCE_STALE_MS })
+  const entriesQ = useQuery({ queryKey: queryKeys.timetable(), queryFn: () => fetchGet<Entry[]>('/timetable'), staleTime: DIRECTORY_STALE_MS })
+  const slotsQ = useQuery({ queryKey: queryKeys.timetableSlots, queryFn: () => fetchGet<SlotCatalog>('/timetable/slots'), staleTime: REFERENCE_STALE_MS })
+
+  const divisions = divQ.data ?? []
+  const years = yearQ.data ?? []
+  const semesters = semQ.data ?? []
+  const faculty = facQ.data ?? []
+  const subjects = subjQ.data ?? []
+  const entries = entriesQ.data ?? []
+  const slots = slotsQ.data ?? null
+
+  const loading = (entriesQ.isPending && !entriesQ.data) || (divQ.isPending && !divQ.data)
+  const firstErr = divQ.error || yearQ.error || semQ.error || facQ.error || subjQ.error || entriesQ.error || slotsQ.error
+  const error = mutationError || (firstErr ? errorMessage(firstErr) : '')
+
+  useEffect(() => {
+    if (divisionFilter || divisions.length === 0) return
+    const preferred = divisions.find((item) => item.name === '6CE1') ?? divisions[0]
+    if (preferred) setDivisionFilter(preferred.id)
+  }, [divisions, divisionFilter])
+
+  async function invalidateTimetable() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['timetable'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.facultyTimetable }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.facultyAssignments }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.adminDashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.hodDashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.hodFaculty }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.facultyDashboard }),
+    ])
+  }
 
   const timeOptions = useMemo(() => {
     const singles = (slots?.slots ?? []).map((slot) => ({
@@ -72,42 +105,13 @@ export default function AdminTimetablePage() {
     return [...singles, ...labs]
   }, [slots])
 
-  async function refresh() {
-    setLoading(true)
-    setError('')
-    try {
-      const [d, y, s, f, sb, t, catalog] = await Promise.all([
-        api.get<Division[]>('/divisions'),
-        api.get<Year[]>('/academic-years'),
-        api.get<Semester[]>('/semesters'),
-        api.get<Faculty[]>('/admin/faculty'),
-        api.get<Subject[]>('/subjects'),
-        api.get<Entry[]>('/timetable'),
-        api.get<SlotCatalog>('/timetable/slots'),
-      ])
-      setDivisions(d.data)
-      setYears(y.data)
-      setSemesters(s.data)
-      setFaculty(f.data)
-      setSubjects(sb.data)
-      setEntries(t.data)
-      setSlots(catalog.data)
-      const preferred = d.data.find((item) => item.name === '6CE1') ?? d.data[0]
-      if (preferred && !divisionFilter) setDivisionFilter(preferred.id)
-    } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    void refresh()
-  }, [])
-
-  const visible = entries
-    .filter((entry) => !divisionFilter || entry.division_id === divisionFilter)
-    .sort((a, b) => a.day_of_week - b.day_of_week || a.starts_at.localeCompare(b.starts_at))
+  const visible = useMemo(
+    () =>
+      entries
+        .filter((entry) => !divisionFilter || entry.division_id === divisionFilter)
+        .sort((a, b) => a.day_of_week - b.day_of_week || a.starts_at.localeCompare(b.starts_at)),
+    [entries, divisionFilter],
+  )
 
   function edit(entry: Entry) {
     setEditing(entry.id)
@@ -131,7 +135,7 @@ export default function AdminTimetablePage() {
   async function save(event: FormEvent) {
     event.preventDefault()
     setBusy(true)
-    setError('')
+    setMutationError('')
     setNotice('')
     const body = {
       ...form,
@@ -147,9 +151,9 @@ export default function AdminTimetablePage() {
       setNotice(editing ? 'Lecture assignment updated.' : 'Lecture assignment added.')
       setEditing('')
       setForm(blank)
-      await refresh()
+      await invalidateTimetable()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -158,13 +162,14 @@ export default function AdminTimetablePage() {
   async function confirmRemove() {
     if (!deleteTarget) return
     setBusy(true)
+    setMutationError('')
     try {
       await api.delete(`/timetable/${deleteTarget.id}`)
       setNotice('Lecture assignment removed.')
       setDeleteTarget(null)
-      await refresh()
+      await invalidateTimetable()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -246,7 +251,7 @@ export default function AdminTimetablePage() {
         </SelectField>
       </FilterPanel>
 
-      {loading ? <LoadingState message="Loading timetable…" rows={4} /> : (
+      {loading ? <TimetableSkeleton /> : (
         <>
           <WeeklyTimetableGrid entries={visible} caption={divisionFilter ? `Weekly grid · ${divisions.find((item) => item.id === divisionFilter)?.name ?? ''}` : 'Weekly grid'} />
           {visible.length === 0 ? (

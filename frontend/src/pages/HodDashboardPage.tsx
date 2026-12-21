@@ -8,7 +8,7 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
   Bar,
@@ -24,15 +24,15 @@ import { Notice, primaryButton, secondaryButton } from '../components/FormBits'
 import {
   ActivityList,
   ChartCard,
+  DashboardSkeleton,
   DashboardStatCard,
   DataTable,
-  LoadingState,
   PageHeader,
   StatusBadge,
   statusToneFor,
 } from '../components/ui'
-import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { fetchGet, queryKeys, SUMMARY_STALE_MS } from '../services/queries'
 
 type HodSummary = {
   department: string
@@ -71,19 +71,18 @@ type HodSummary = {
 }
 
 export default function HodDashboardPage() {
-  const [summary, setSummary] = useState<HodSummary | null>(null)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
+  const {
+    data: summary,
+    isPending,
+    error: queryError,
+  } = useQuery({
+    queryKey: queryKeys.hodDashboard,
+    queryFn: () => fetchGet<HodSummary>('/hod/dashboard'),
+    staleTime: SUMMARY_STALE_MS,
+  })
+  const error = queryError ? errorMessage(queryError) : ''
 
-  useEffect(() => {
-    api
-      .get<HodSummary>('/hod/dashboard')
-      .then(({ data }) => setSummary(data))
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
-  }, [])
-
-  if (loading) {
+  if (isPending && !summary) {
     return (
       <>
         <PageHeader
@@ -92,7 +91,7 @@ export default function HodDashboardPage() {
           title="HOD Dashboard"
           detail="Department-scoped oversight of faculty workload, divisions, students, and lecture sessions."
         />
-        <LoadingState message="Loading department analytics…" rows={4} />
+        <DashboardSkeleton cards={6} charts={2} />
       </>
     )
   }

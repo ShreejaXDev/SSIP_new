@@ -11,34 +11,25 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Suspense, lazy, useMemo } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
 import { Notice, secondaryButton } from '../components/FormBits'
 import {
-  ChartCard,
+  DashboardSkeleton,
   DashboardStatCard,
   EmptyState,
-  LoadingState,
   PageHeader,
   StatusBadge,
+  TimetableSkeleton,
   statusToneFor,
 } from '../components/ui'
 import WeeklyTimetableGrid from '../components/WeeklyTimetableGrid'
 import { useAuth } from '../contexts/AuthContext'
-import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, SUMMARY_STALE_MS, fetchGet, queryKeys } from '../services/queries'
+
+const FacultyOverviewCharts = lazy(() => import('../components/charts/FacultyOverviewCharts'))
 
 export type TimetableItem = {
   id: string
@@ -93,17 +84,16 @@ type FacultyDashboardData = {
 const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 
 export function useTimetable() {
-  const [items, setItems] = useState<TimetableItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    api
-      .get<TimetableItem[]>('/faculty/timetable')
-      .then(({ data }) => setItems(data))
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
-  }, [])
-  return { items, loading, error }
+  const { data, isPending, error } = useQuery({
+    queryKey: queryKeys.facultyTimetable,
+    queryFn: () => fetchGet<TimetableItem[]>('/faculty/timetable'),
+    staleTime: DIRECTORY_STALE_MS,
+  })
+  return {
+    items: data ?? [],
+    loading: isPending && !data,
+    error: error ? errorMessage(error) : '',
+  }
 }
 
 function dayStatus(item: TimetableItem): 'active' | 'upcoming' | 'completed' {
@@ -131,16 +121,17 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
   const navigate = useNavigate()
   const base = user?.role === 'hod' ? '/hod' : '/faculty'
 
-  const [stats, setStats] = useState<FacultyDashboardData | null>(null)
-  const [statsError, setStatsError] = useState('')
-
-  useEffect(() => {
-    if (!showGreeting) return
-    api
-      .get<FacultyDashboardData>('/faculty/dashboard')
-      .then((res) => setStats(res.data))
-      .catch((reason) => setStatsError(errorMessage(reason)))
-  }, [showGreeting])
+  const {
+    data: stats,
+    isPending: statsPending,
+    error: statsQueryError,
+  } = useQuery({
+    queryKey: queryKeys.facultyDashboard,
+    queryFn: () => fetchGet<FacultyDashboardData>('/faculty/dashboard'),
+    enabled: showGreeting,
+    staleTime: SUMMARY_STALE_MS,
+  })
+  const statsError = statsQueryError ? errorMessage(statsQueryError) : ''
 
   const todayIndex = (new Date().getDay() + 6) % 7
   const grouped = useMemo(() => dayNames.map((_, day) => items.filter((item) => item.day_of_week === day)), [items])
@@ -175,6 +166,8 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
 
       {error && <Notice tone="error">{error}</Notice>}
       {statsError && <Notice tone="error">{statsError}</Notice>}
+
+      {showGreeting && statsPending && !stats && <DashboardSkeleton cards={6} charts={2} />}
 
       {showGreeting && stats && (
         <>
@@ -276,64 +269,20 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
             )}
           </section>
 
-          <div className="grid gap-5 lg:grid-cols-2">
-            <ChartCard
-              title="Attendance & Engagement Trend"
-              subtitle="Recent completed lectures (%)"
-              empty={stats.attendance_trend.length === 0}
-              emptyMessage="Complete at least one lecture to see attendance and engagement trends."
-            >
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={stats.attendance_trend} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#475569' }} />
-                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#475569' }} />
-                    <Tooltip />
-                    <Legend />
-                    <Line
-                      type="monotone"
-                      dataKey="attendance_percentage"
-                      name="Attendance %"
-                      stroke="#800020"
-                      strokeWidth={2.5}
-                      dot={{ r: 4 }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="engagement_score"
-                      name="Engagement %"
-                      stroke="#B45309"
-                      strokeWidth={2}
-                      dot={{ r: 3 }}
-                      connectNulls={false}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
+          <Suspense
+            fallback={
+              <div className="grid gap-5 lg:grid-cols-2">
+                {[0, 1].map((i) => (
+                  <div key={i} className="h-80 animate-pulse rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs" />
+                ))}
               </div>
-            </ChartCard>
-
-            <ChartCard
-              title="Assigned Divisions Overview"
-              subtitle="Weekly lectures and student strength per division"
-              empty={stats.division_distribution.length === 0}
-              emptyMessage="No divisions assigned to your timetable yet."
-            >
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={stats.division_distribution} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                    <XAxis dataKey="division_name" tick={{ fontSize: 12, fill: '#475569' }} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#475569' }} />
-                    <Tooltip />
-                    <Legend />
-                    <Bar dataKey="students" name="Students" fill="#800020" radius={[6, 6, 0, 0]} />
-                    <Bar dataKey="weekly_lectures" name="Weekly Lectures" fill="#B45309" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </ChartCard>
-          </div>
+            }
+          >
+            <FacultyOverviewCharts
+              attendanceTrend={stats.attendance_trend}
+              divisionDistribution={stats.division_distribution}
+            />
+          </Suspense>
         </>
       )}
 
@@ -357,7 +306,7 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
         </div>
 
         {loading ? (
-          <LoadingState message="Loading weekly timetable…" rows={3} />
+          <TimetableSkeleton />
         ) : items.length === 0 ? (
           <EmptyState
             icon={BookOpen}

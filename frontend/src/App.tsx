@@ -1,6 +1,7 @@
 import { AcademicStructurePage, AdminTimetablePage, ClassroomPage, DashboardPage, DepartmentTimetablePage, FacultyDashboardPage, HistoryPage, HodDashboardPage, HodFacultyPage, HodStudentsPage, LectureReportPage, ProfilePage, ReportsPage, StaffPage, StudentReportPage, StudentsPage } from './routePages'
 import { Suspense, type ReactElement } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
+import { AppShellSkeleton, DashboardSkeleton } from './components/ui'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
 import AdminLayout from './layouts/AdminLayout'
 import FacultyLayout from './layouts/FacultyLayout'
@@ -10,13 +11,7 @@ import LoginPage from './pages/LoginPage'
 
 function AdminRoutes() {
   const { user, loading } = useAuth()
-  if (loading) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-[#FAFAFA] text-sm text-[#64748B]">
-        Checking your session…
-      </div>
-    )
-  }
+  if (loading) return <AppShellSkeleton />
   if (!user) return <Navigate to="/login" replace />
   if (user.role !== 'admin') {
     return (
@@ -46,13 +41,7 @@ function AdminRoutes() {
 
 function FacultyRoutes() {
   const { user, loading } = useAuth()
-  if (loading) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-[#FAFAFA] text-sm text-[#64748B]">
-        Checking your session…
-      </div>
-    )
-  }
+  if (loading) return <AppShellSkeleton />
   if (!user) return <Navigate to="/login" replace />
   if (user.role !== 'faculty') {
     return (
@@ -83,13 +72,7 @@ function FacultyRoutes() {
 
 function HodRoutes() {
   const { user, loading } = useAuth()
-  if (loading) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-[#FAFAFA] text-sm text-[#64748B]">
-        Checking your session…
-      </div>
-    )
-  }
+  if (loading) return <AppShellSkeleton />
   if (!user) return <Navigate to="/login" replace />
   if (user.role !== 'hod') {
     return (
@@ -139,11 +122,16 @@ export default function App() {
 }
 
 function PageLoading() {
-  return <div role="status" aria-label="Loading page" className="mx-auto max-w-7xl space-y-4 p-6">
-    <div className="h-7 w-56 animate-pulse rounded-lg bg-slate-200" />
-    <div className="h-4 w-80 max-w-full animate-pulse rounded bg-slate-100" />
-    <div className="grid gap-4 sm:grid-cols-3">{[0,1,2].map(i => <div key={i} className="h-28 animate-pulse rounded-2xl bg-slate-100" />)}</div>
-  </div>
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2 border-b border-[#E2E8F0] pb-5">
+        <div className="h-5 w-40 animate-pulse rounded-full bg-[#FDF2F4]" />
+        <div className="h-8 w-64 animate-pulse rounded-lg bg-slate-200" />
+        <div className="h-4 w-96 max-w-full animate-pulse rounded bg-slate-100" />
+      </div>
+      <DashboardSkeleton cards={3} charts={0} />
+    </div>
+  )
 }
 
 function page(element: ReactElement) { return <Suspense fallback={<PageLoading />}>{element}</Suspense> }

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { KeyRound, ShieldCheck, UserCog } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Card, Field, Notice, primaryButton } from '../components/FormBits'
@@ -5,9 +6,11 @@ import { PageHeader, StatusBadge, statusToneFor } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { queryKeys } from '../services/queries'
 
 export default function ProfilePage() {
   const { user, refreshUser } = useAuth()
+  const queryClient = useQueryClient()
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -22,6 +25,11 @@ export default function ProfilePage() {
     try {
       await api.patch('/auth/profile', values)
       await refreshUser()
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminFaculty }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminHods }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.hodFaculty }),
+      ])
       setNotice('Profile updated successfully.')
     } catch (reason) {
       setError(errorMessage(reason))

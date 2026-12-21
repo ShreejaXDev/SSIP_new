@@ -1,12 +1,13 @@
+import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, BarChart3, User } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Card, Notice, secondaryButton } from '../components/FormBits'
-import { ChartCard, LoadingState, PageHeader, StatusBadge, statusToneFor } from '../components/ui'
+import { ChartCard, DashboardSkeleton, PageHeader, StatusBadge, statusToneFor } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
-import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { SUMMARY_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Observation = {
   observed_at: string
@@ -42,19 +43,17 @@ export default function StudentReportPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const base = user?.role === 'hod' ? '/hod' : '/faculty'
-  const [data, setData] = useState<StudentBreakdown | null>(null)
   const [selected, setSelected] = useState<Observation | null>(null)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    if (!sessionId || !studentId) return
-    api
-      .get<StudentBreakdown>(`/faculty/lectures/${sessionId}/students/${studentId}/engagement`)
-      .then(({ data: result }) => setData(result))
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
-  }, [sessionId, studentId])
+  const engagementQ = useQuery({
+    queryKey: queryKeys.studentEngagement(sessionId ?? '', studentId ?? ''),
+    queryFn: () => fetchGet<StudentBreakdown>(`/faculty/lectures/${sessionId}/students/${studentId}/engagement`),
+    enabled: !!sessionId && !!studentId,
+    staleTime: SUMMARY_STALE_MS,
+  })
+  const data = engagementQ.data ?? null
+  const loading = engagementQ.isPending && !engagementQ.data
+  const error = engagementQ.error ? errorMessage(engagementQ.error) : ''
 
   const difference =
     data?.engagement_score != null && data.previous_lecture_engagement != null
@@ -81,7 +80,7 @@ export default function StudentReportPage() {
       />
 
       {error && <Notice tone="error">{error}</Notice>}
-      {loading && <LoadingState message="Loading student report…" rows={4} />}
+      {loading && <DashboardSkeleton cards={4} charts={1} />}
 
       {data && (
         <>

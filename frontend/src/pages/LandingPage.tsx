@@ -125,7 +125,7 @@ export default function LandingPage() {
         >
           <div className="pointer-events-none absolute inset-0 select-none overflow-hidden">
             <div className="absolute -right-10 top-1/2 w-[380px] -translate-y-1/2 opacity-20 sm:w-[500px] sm:opacity-30 lg:right-6 lg:w-[560px]">
-              <img src="/logo.png" alt="" className="h-auto w-full object-contain" />
+              <img src="/logo.png" alt="" decoding="async" fetchPriority="low" className="h-auto w-full object-contain" />
             </div>
             <div className="absolute inset-0 bg-gradient-to-r from-[#FAF9F6] via-[#FAF9F6]/95 to-transparent" />
           </div>

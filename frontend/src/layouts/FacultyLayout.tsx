@@ -1,5 +1,5 @@
-import { preloadRoute } from '../routePages'
-import { useState } from 'react'
+import { preloadRoute, preloadRouteChunk } from '../routePages'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
-import { BrandLogo, StatusBadge } from '../components/ui'
+import { BrandLogo, StatusBadge, TopFetchingBar } from '../components/ui'
+import { scheduleIdlePrefetch } from '../services/queries'
 
 export default function FacultyLayout() {
   const { user, logout } = useAuth()
@@ -24,6 +25,13 @@ export default function FacultyLayout() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const isHod = user?.role === 'hod'
   const base = isHod ? '/hod' : '/faculty'
+
+  useEffect(() => {
+    const targets = isHod
+      ? [`${base}/department-timetable`, `${base}/faculty`, `${base}/students`, `${base}/reports`, `${base}/timetable`]
+      : [`${base}/timetable`, `${base}/reports`, `${base}/history`]
+    return scheduleIdlePrefetch(targets, preloadRouteChunk)
+  }, [base, isHod])
 
   const groups = [
     {
@@ -69,6 +77,7 @@ export default function FacultyLayout() {
 
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-[#1E293B]">
+      <TopFetchingBar />
       {mobileOpen && (
         <div
           className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs md:hidden"

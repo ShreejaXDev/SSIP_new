@@ -1,5 +1,6 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BarChart3, CheckCircle2, FileText, Printer, Users, XCircle } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   Bar,
@@ -19,17 +20,19 @@ import {
 import { Card, Notice, secondaryButton } from '../components/FormBits'
 import {
   ChartCard,
+  DashboardSkeleton,
   DashboardStatCard,
   DataTable,
   EmptyState,
-  LoadingState,
   PageHeader,
   StatusBadge,
   statusToneFor,
 } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
+import { preloadRoute } from '../routePages'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { SUMMARY_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Student = {
   student_id: string
@@ -70,29 +73,33 @@ const colors = ['#15803D', '#B45309', '#991B1B', '#94A3B8']
 export default function LectureReportPage() {
   const { sessionId } = useParams()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { user } = useAuth()
   const base = user?.role === 'hod' ? '/hod' : '/faculty'
-  const [report, setReport] = useState<LectureReport | null>(null)
-  const [history, setHistory] = useState<HistoryItem[]>([])
-  const [error, setError] = useState('')
+  const [mutationError, setMutationError] = useState('')
   const [notice, setNotice] = useState('')
-  const [loading, setLoading] = useState(true)
 
-  const reload = async () => {
-    if (!sessionId) return
-    const [{ data: result }, { data: previous }] = await Promise.all([
-      api.get<LectureReport>(`/faculty/lectures/${sessionId}/report`),
-      api.get<HistoryItem[]>('/faculty/history'),
-    ])
-    setReport(result)
-    setHistory(previous.filter((item) => item.id !== sessionId && item.average_engagement != null))
-  }
+  const reportQ = useQuery({
+    queryKey: queryKeys.lectureReport(sessionId ?? ''),
+    queryFn: () => fetchGet<LectureReport>(`/faculty/lectures/${sessionId}/report`),
+    enabled: !!sessionId,
+    staleTime: SUMMARY_STALE_MS,
+  })
+  const historyQ = useQuery({
+    queryKey: queryKeys.facultyHistory(),
+    queryFn: () => fetchGet<HistoryItem[]>('/faculty/history'),
+    enabled: !!sessionId,
+    staleTime: SUMMARY_STALE_MS,
+  })
 
-  useEffect(() => {
-    reload()
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
-  }, [sessionId])
+  const report = reportQ.data ?? null
+  const history = useMemo(
+    () => (historyQ.data ?? []).filter((item) => item.id !== sessionId && item.average_engagement != null),
+    [historyQ.data, sessionId],
+  )
+  const loading = reportQ.isPending && !reportQ.data
+  const queryErr = reportQ.error || historyQ.error
+  const error = mutationError || (queryErr ? errorMessage(queryErr) : '')
 
   const trend = useMemo(
     () =>
@@ -115,14 +122,20 @@ export default function LectureReportPage() {
 
   async function correct(studentId: string, status: 'present' | 'absent') {
     if (!report || !sessionId) return
-    setError('')
+    setMutationError('')
     setNotice('')
     try {
       await api.put(`/faculty/lectures/${sessionId}/attendance/${studentId}`, { status })
-      await reload()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.lectureReport(sessionId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.facultyReports }),
+        queryClient.invalidateQueries({ queryKey: ['faculty', 'history'] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.facultyDashboard }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.hodDashboard }),
+      ])
       setNotice('Attendance correction saved.')
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     }
   }
 
@@ -155,7 +168,7 @@ export default function LectureReportPage() {
       {notice && <Notice tone="success">{notice}</Notice>}
 
       {loading ? (
-        <LoadingState message="Loading lecture report…" rows={4} />
+        <DashboardSkeleton cards={5} charts={3} />
       ) : !report ? (
         <EmptyState
           icon={FileText}
@@ -260,6 +273,7 @@ export default function LectureReportPage() {
                     <button
                       type="button"
                       className="flex items-center gap-2.5 text-left font-semibold text-[#1E293B] hover:text-[#800020] cursor-pointer"
+                      onMouseEnter={() => preloadRoute(`${base}/reports/${sessionId}/students/${student.student_id}`)}
                       onClick={() => navigate(`${base}/reports/${sessionId}/students/${student.student_id}`)}
                     >
                       {student.profile_photo_url ? (

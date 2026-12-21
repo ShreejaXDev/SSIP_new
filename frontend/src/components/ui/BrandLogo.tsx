@@ -16,6 +16,9 @@ export function BrandLogo({
       <img
         src="/logo.png"
         alt="VargDarpan Logo"
+        width={compact ? 36 : 40}
+        height={compact ? 36 : 40}
+        decoding="async"
         className={`${compact ? 'size-9' : 'size-10'} rounded-xl border border-[#E2E8F0] bg-white object-contain p-0.5 shadow-xs transition-transform group-hover:scale-105`}
       />
       <div className="min-w-0">

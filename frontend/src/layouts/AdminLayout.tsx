@@ -1,5 +1,5 @@
-import { preloadRoute } from '../routePages'
-import { useState } from 'react'
+import { preloadRoute, preloadRouteChunk } from '../routePages'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import {
   Building2,
@@ -15,7 +15,8 @@ import {
   X,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
-import { BrandLogo, StatusBadge } from '../components/ui'
+import { BrandLogo, StatusBadge, TopFetchingBar } from '../components/ui'
+import { scheduleIdlePrefetch } from '../services/queries'
 
 const navGroups = [
   {
@@ -45,6 +46,13 @@ export default function AdminLayout() {
   const navigate = useNavigate()
   const [mobileOpen, setMobileOpen] = useState(false)
 
+  useEffect(() => {
+    return scheduleIdlePrefetch(
+      ['/admin/faculty', '/admin/students', '/admin/hods', '/admin/academic-structure', '/admin/timetable'],
+      preloadRouteChunk,
+    )
+  }, [])
+
   function signOut() {
     logout()
     navigate('/login', { replace: true })
@@ -61,6 +69,7 @@ export default function AdminLayout() {
 
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-[#1E293B]">
+      <TopFetchingBar />
       {mobileOpen && (
         <div
           className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs md:hidden"

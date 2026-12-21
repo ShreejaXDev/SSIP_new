@@ -1,18 +1,22 @@
+import { useQuery } from '@tanstack/react-query'
 import { Eye, Users } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Card, Notice, SelectField } from '../components/FormBits'
 import {
   DataTable,
   EmptyState,
   FilterPanel,
-  LoadingState,
   Modal,
   PageHeader,
+  Pagination,
   SearchBar,
   StatusBadge,
+  TablePageSkeleton,
 } from '../components/ui'
-import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, REFERENCE_STALE_MS, fetchGet, queryKeys } from '../services/queries'
+
+const PAGE_SIZE = 15
 
 type Student = {
   id: string
@@ -30,48 +34,43 @@ type Division = { id: string; name: string; academic_year_id: string; semester_i
 type Item = { id: string; label: string }
 
 export default function HodStudentsPage() {
-  const [students, setStudents] = useState<Student[]>([])
-  const [divisions, setDivisions] = useState<Division[]>([])
-  const [years, setYears] = useState<Item[]>([])
-  const [semesters, setSemesters] = useState<Item[]>([])
   const [search, setSearch] = useState('')
   const [divisionId, setDivisionId] = useState('')
   const [yearId, setYearId] = useState('')
   const [semesterId, setSemesterId] = useState('')
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Student | null>(null)
 
-  const divisionNames = useMemo(() => new Map(divisions.map((division) => [division.id, division.name])), [divisions])
-
-  useEffect(() => {
-    Promise.all([
-      api.get<Division[]>('/divisions'),
-      api.get<Item[]>('/academic-years'),
-      api.get<{ id: string; number: number; name: string }[]>('/semesters'),
-    ])
-      .then(([d, y, s]) => {
-        setDivisions(d.data)
-        setYears(y.data.map((x) => ({ id: x.id, label: x.label })))
-        setSemesters(s.data.map((x) => ({ id: x.id, label: x.name })))
-      })
-      .catch((reason) => setError(errorMessage(reason)))
-  }, [])
-
-  useEffect(() => {
-    setLoading(true)
-    api
-      .get<Student[]>('/students', {
-        params: {
-          ...(divisionId ? { division_id: divisionId } : {}),
-          ...(yearId ? { academic_year_id: yearId } : {}),
-          ...(semesterId ? { semester_id: semesterId } : {}),
-        },
-      })
-      .then(({ data }) => setStudents(data))
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
+  const filterParams = useMemo(() => {
+    const p: { division_id?: string; academic_year_id?: string; semester_id?: string } = {}
+    if (divisionId) p.division_id = divisionId
+    if (yearId) p.academic_year_id = yearId
+    if (semesterId) p.semester_id = semesterId
+    return p
   }, [divisionId, yearId, semesterId])
+
+  const divQ = useQuery({ queryKey: queryKeys.divisions, queryFn: () => fetchGet<Division[]>('/divisions'), staleTime: REFERENCE_STALE_MS })
+  const yearQ = useQuery({ queryKey: queryKeys.academicYears, queryFn: () => fetchGet<Item[]>('/academic-years'), staleTime: REFERENCE_STALE_MS })
+  const semQ = useQuery({
+    queryKey: queryKeys.semesters,
+    queryFn: () => fetchGet<{ id: string; number: number; name: string }[]>('/semesters'),
+    staleTime: REFERENCE_STALE_MS,
+  })
+  const studentsQ = useQuery({
+    queryKey: queryKeys.students(filterParams),
+    queryFn: () => fetchGet<Student[]>('/students', filterParams),
+    staleTime: DIRECTORY_STALE_MS,
+  })
+
+  const students = studentsQ.data ?? []
+  const divisions = divQ.data ?? []
+  const years = yearQ.data ?? []
+  const semesters = useMemo(() => (semQ.data ?? []).map((x) => ({ id: x.id, label: x.name })), [semQ.data])
+  const loading = studentsQ.isPending && !studentsQ.data
+  const firstErr = studentsQ.error || divQ.error || yearQ.error || semQ.error
+  const error = firstErr ? errorMessage(firstErr) : ''
+
+  const divisionNames = useMemo(() => new Map(divisions.map((division) => [division.id, division.name])), [divisions])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -83,6 +82,10 @@ export default function HodStudentsPage() {
         s.roll_number.toLowerCase().includes(q),
     )
   }, [students, search])
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const currentPage = Math.min(page, totalPages)
+  const paginated = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   return (
     <div className="space-y-6">
@@ -98,7 +101,10 @@ export default function HodStudentsPage() {
       <FilterPanel>
         <SearchBar
           value={search}
-          onChange={setSearch}
+          onChange={(val) => {
+            setSearch(val)
+            setPage(1)
+          }}
           placeholder="Search student by name, roll, enrollment…"
           className="min-w-[220px] flex-1"
         />
@@ -108,6 +114,7 @@ export default function HodStudentsPage() {
           onChange={(e) => {
             setYearId(e.target.value)
             setDivisionId('')
+            setPage(1)
           }}
           className="w-full sm:w-44"
         >
@@ -124,6 +131,7 @@ export default function HodStudentsPage() {
           onChange={(e) => {
             setSemesterId(e.target.value)
             setDivisionId('')
+            setPage(1)
           }}
           className="w-full sm:w-44"
         >
@@ -137,7 +145,10 @@ export default function HodStudentsPage() {
         <SelectField
           label="Division"
           value={divisionId}
-          onChange={(e) => setDivisionId(e.target.value)}
+          onChange={(e) => {
+            setDivisionId(e.target.value)
+            setPage(1)
+          }}
           className="w-full sm:w-44"
         >
           <option value="">All divisions</option>
@@ -152,7 +163,7 @@ export default function HodStudentsPage() {
       </FilterPanel>
 
       {loading ? (
-        <LoadingState message="Loading department students…" rows={4} />
+        <TablePageSkeleton rows={6} />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Users}
@@ -174,7 +185,7 @@ export default function HodStudentsPage() {
               </tr>
             }
           >
-            {filtered.map((s) => (
+            {paginated.map((s) => (
               <tr key={s.id} className="hover:bg-[#FAF9F6]">
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-3">
@@ -206,6 +217,7 @@ export default function HodStudentsPage() {
               </tr>
             ))}
           </DataTable>
+          <Pagination page={currentPage} totalPages={totalPages} totalItems={filtered.length} onPageChange={setPage} />
         </Card>
       )}
 

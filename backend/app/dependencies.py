@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.models import HOD, Faculty, Role, User
@@ -21,7 +21,12 @@ def current_user(token: Annotated[str, Depends(oauth2_scheme)], db: Db) -> User:
         user_id = uuid.UUID(subject)
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="Invalid token subject") from exc
-    user = db.get(User, user_id)
+    user = (
+        db.query(User)
+        .options(joinedload(User.faculty), joinedload(User.hod))
+        .filter(User.id == user_id)
+        .first()
+    )
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="Inactive or unknown account")
     return user
@@ -42,9 +47,9 @@ def scoped_department(user: User, db: Session) -> uuid.UUID | None:
     if user.role == Role.ADMIN:
         return None
     if user.role == Role.HOD:
-        record = db.query(HOD).filter_by(user_id=user.id).first()
+        record = user.hod or db.query(HOD).filter_by(user_id=user.id).first()
     elif user.role == Role.FACULTY:
-        record = db.query(Faculty).filter_by(user_id=user.id).first()
+        record = user.faculty or db.query(Faculty).filter_by(user_id=user.id).first()
     else:
         record = None
     if not record:

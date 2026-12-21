@@ -11,7 +11,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
   Bar,
@@ -30,15 +30,15 @@ import { Notice, primaryButton, secondaryButton } from '../components/FormBits'
 import {
   ActivityList,
   ChartCard,
+  DashboardSkeleton,
   DashboardStatCard,
   DataTable,
-  LoadingState,
   PageHeader,
   StatusBadge,
   statusToneFor,
 } from '../components/ui'
-import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { fetchGet, queryKeys, SUMMARY_STALE_MS } from '../services/queries'
 
 type DepartmentStat = {
   id: string
@@ -89,19 +89,18 @@ type AdminDashboardData = {
 const PIE_COLORS = ['#800020', '#B45309', '#15803D', '#334155', '#8B1E2D', '#0F766E']
 
 export default function DashboardPage() {
-  const [data, setData] = useState<AdminDashboardData | null>(null)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
+  const {
+    data,
+    isPending,
+    error: queryError,
+  } = useQuery({
+    queryKey: queryKeys.adminDashboard,
+    queryFn: () => fetchGet<AdminDashboardData>('/admin/dashboard'),
+    staleTime: SUMMARY_STALE_MS,
+  })
+  const error = queryError ? errorMessage(queryError) : ''
 
-  useEffect(() => {
-    api
-      .get<AdminDashboardData>('/admin/dashboard')
-      .then((res) => setData(res.data))
-      .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setLoading(false))
-  }, [])
-
-  if (loading) {
+  if (isPending && !data) {
     return (
       <>
         <PageHeader
@@ -110,7 +109,7 @@ export default function DashboardPage() {
           title="Administrator Console"
           detail="Live institutional metrics across departments, staff, students, and academic structure."
         />
-        <LoadingState message="Loading institutional overview…" rows={4} />
+        <DashboardSkeleton cards={6} charts={2} />
       </>
     )
   }

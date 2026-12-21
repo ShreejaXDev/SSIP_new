@@ -1,9 +1,11 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Building2, Calendar, GraduationCap, Layers, ListOrdered } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Card, Field, Notice, SelectField, primaryButton } from '../components/FormBits'
-import { DataTable, EmptyState, LoadingState, PageHeader, StatusBadge } from '../components/ui'
+import { CardGridSkeleton, DataTable, EmptyState, PageHeader, StatusBadge } from '../components/ui'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, REFERENCE_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Department = { id: string; code: string; name: string }
 type Year = { id: string; label: string; starts_on: string; ends_on: string; is_current: boolean }
@@ -15,49 +17,45 @@ type Assignment = { id: string; faculty_id: string; subject_id: string; division
 
 type TabId = 'departments' | 'years' | 'semesters' | 'divisions' | 'subjects' | 'assignments'
 
+const ENDPOINT_KEY_MAP: Record<string, readonly unknown[]> = {
+  '/departments': queryKeys.departments,
+  '/academic-years': queryKeys.academicYears,
+  '/semesters': queryKeys.semesters,
+  '/divisions': queryKeys.divisions,
+  '/subjects': queryKeys.subjects,
+  '/faculty-assignments': queryKeys.facultyAssignments,
+}
+
 export default function AcademicStructurePage() {
+  const queryClient = useQueryClient()
   const [tab, setTab] = useState<TabId>('departments')
-  const [departments, setDepartments] = useState<Department[]>([])
-  const [years, setYears] = useState<Year[]>([])
-  const [semesters, setSemesters] = useState<Semester[]>([])
-  const [divisions, setDivisions] = useState<Division[]>([])
-  const [subjects, setSubjects] = useState<Subject[]>([])
-  const [faculty, setFaculty] = useState<Faculty[]>([])
-  const [assignments, setAssignments] = useState<Assignment[]>([])
   const [notice, setNotice] = useState('')
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [mutationError, setMutationError] = useState('')
 
-  async function refresh() {
-    setLoading(true)
-    setError('')
-    try {
-      const [d, y, s, dv, sb, f, a] = await Promise.all([
-        api.get<Department[]>('/departments'),
-        api.get<Year[]>('/academic-years'),
-        api.get<Semester[]>('/semesters'),
-        api.get<Division[]>('/divisions'),
-        api.get<Subject[]>('/subjects'),
-        api.get<Faculty[]>('/admin/faculty'),
-        api.get<Assignment[]>('/faculty-assignments'),
-      ])
-      setDepartments(d.data)
-      setYears(y.data)
-      setSemesters(s.data)
-      setDivisions(dv.data)
-      setSubjects(sb.data)
-      setFaculty(f.data)
-      setAssignments(a.data)
-    } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setLoading(false)
-    }
-  }
+  const deptQ = useQuery({ queryKey: queryKeys.departments, queryFn: () => fetchGet<Department[]>('/departments'), staleTime: REFERENCE_STALE_MS })
+  const yearQ = useQuery({ queryKey: queryKeys.academicYears, queryFn: () => fetchGet<Year[]>('/academic-years'), staleTime: REFERENCE_STALE_MS })
+  const semQ = useQuery({ queryKey: queryKeys.semesters, queryFn: () => fetchGet<Semester[]>('/semesters'), staleTime: REFERENCE_STALE_MS })
+  const divQ = useQuery({ queryKey: queryKeys.divisions, queryFn: () => fetchGet<Division[]>('/divisions'), staleTime: REFERENCE_STALE_MS })
+  const subjQ = useQuery({ queryKey: queryKeys.subjects, queryFn: () => fetchGet<Subject[]>('/subjects'), staleTime: REFERENCE_STALE_MS })
+  const facQ = useQuery({ queryKey: queryKeys.adminFaculty, queryFn: () => fetchGet<Faculty[]>('/admin/faculty'), staleTime: DIRECTORY_STALE_MS })
+  const assignQ = useQuery({ queryKey: queryKeys.facultyAssignments, queryFn: () => fetchGet<Assignment[]>('/faculty-assignments'), staleTime: DIRECTORY_STALE_MS })
 
-  useEffect(() => {
-    void refresh()
-  }, [])
+  const departments = deptQ.data ?? []
+  const years = yearQ.data ?? []
+  const semesters = semQ.data ?? []
+  const divisions = divQ.data ?? []
+  const subjects = subjQ.data ?? []
+  const faculty = facQ.data ?? []
+  const assignments = assignQ.data ?? []
+
+  const loading =
+    (deptQ.isPending && !deptQ.data) ||
+    (yearQ.isPending && !yearQ.data) ||
+    (semQ.isPending && !semQ.data) ||
+    (divQ.isPending && !divQ.data) ||
+    (subjQ.isPending && !subjQ.data)
+  const firstErr = deptQ.error || yearQ.error || semQ.error || divQ.error || subjQ.error || facQ.error || assignQ.error
+  const error = mutationError || (firstErr ? errorMessage(firstErr) : '')
 
   async function create(
     event: FormEvent<HTMLFormElement>,
@@ -66,7 +64,7 @@ export default function AcademicStructurePage() {
   ) {
     event.preventDefault()
     setNotice('')
-    setError('')
+    setMutationError('')
     const form = event.currentTarget
     const values = Object.fromEntries(new FormData(form))
     const body = transform ? transform(values) : values
@@ -74,18 +72,24 @@ export default function AcademicStructurePage() {
       await api.post(endpoint, body)
       form.reset()
       setNotice('Academic record created successfully.')
-      await refresh()
+      const targetKey = ENDPOINT_KEY_MAP[endpoint]
+      await Promise.all([
+        targetKey ? queryClient.invalidateQueries({ queryKey: targetKey }) : Promise.resolve(),
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminDashboard }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.hodDashboard }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.hodFaculty }),
+      ])
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     }
   }
 
-  const departmentNames = new Map(departments.map((d) => [d.id, `${d.code} · ${d.name}`]))
-  const facultyNames = new Map(faculty.map((f) => [f.id, f.full_name]))
-  const subjectNames = new Map(subjects.map((s) => [s.id, `${s.code} · ${s.name}`]))
-  const divisionNames = new Map(divisions.map((d) => [d.id, d.name]))
-  const yearNames = new Map(years.map((y) => [y.id, y.label]))
-  const semesterNames = new Map(semesters.map((s) => [s.id, s.name]))
+  const departmentNames = useMemo(() => new Map(departments.map((d) => [d.id, `${d.code} · ${d.name}`])), [departments])
+  const facultyNames = useMemo(() => new Map(faculty.map((f) => [f.id, f.full_name])), [faculty])
+  const subjectNames = useMemo(() => new Map(subjects.map((s) => [s.id, `${s.code} · ${s.name}`])), [subjects])
+  const divisionNames = useMemo(() => new Map(divisions.map((d) => [d.id, d.name])), [divisions])
+  const yearNames = useMemo(() => new Map(years.map((y) => [y.id, y.label])), [years])
+  const semesterNames = useMemo(() => new Map(semesters.map((s) => [s.id, s.name])), [semesters])
 
   const tabs: { id: TabId; label: string; count: number; icon: typeof Building2 }[] = [
     { id: 'departments', label: 'Departments', count: departments.length, icon: Building2 },
@@ -134,7 +138,7 @@ export default function AcademicStructurePage() {
       </div>
 
       {loading ? (
-        <LoadingState message="Loading academic structure…" rows={4} />
+        <CardGridSkeleton cards={2} />
       ) : (
         <div className="grid items-start gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
           <Card>

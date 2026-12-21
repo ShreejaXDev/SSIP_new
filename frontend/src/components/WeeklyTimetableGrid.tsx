@@ -1,4 +1,4 @@
-import { Fragment } from 'react'
+import { Fragment, memo, useMemo } from 'react'
 
 export type GridEntry = {
   id: string
@@ -30,17 +30,17 @@ const COLUMNS = [
   { key: 's7', label: '03:20 PM – 04:20 PM', start: '15:20', end: '16:20', kind: 'slot' as const },
 ]
 
+const SLOT_COLUMNS = COLUMNS.filter((c) => c.kind === 'slot')
+const START_TO_COL_IDX = new Map(COLUMNS.map((c, idx) => (c.kind === 'slot' ? [c.start, idx] : ['', -1])))
+const END_TO_COL_IDX = new Map(COLUMNS.map((c, idx) => (c.kind === 'slot' ? [c.end, idx] : ['', -1])))
+
 function hhmm(value: string) {
   return value.slice(0, 5)
 }
 
-function slotIndex(start: string) {
-  return COLUMNS.findIndex((column) => column.kind === 'slot' && column.start === start)
-}
-
 function spanCount(entry: GridEntry) {
-  const start = slotIndex(hhmm(entry.starts_at))
-  const end = COLUMNS.findIndex((column) => column.kind === 'slot' && column.end === hhmm(entry.ends_at))
+  const start = START_TO_COL_IDX.get(hhmm(entry.starts_at)) ?? -1
+  const end = END_TO_COL_IDX.get(hhmm(entry.ends_at)) ?? -1
   if (start < 0 || end < 0) return 1
   return COLUMNS.slice(start, end + 1).filter((column) => column.kind === 'slot').length
 }
@@ -52,13 +52,29 @@ function typeLabel(value?: string | null) {
   return 'Other'
 }
 
-export default function WeeklyTimetableGrid({
+const WeeklyTimetableGrid = memo(function WeeklyTimetableGrid({
   entries,
   caption,
 }: {
   entries: GridEntry[]
   caption?: string
 }) {
+  const indexed = useMemo(() => {
+    const byDay = new Map<number, Map<string, GridEntry[]>>()
+    for (const entry of entries) {
+      let dayMap = byDay.get(entry.day_of_week)
+      if (!dayMap) {
+        dayMap = new Map<string, GridEntry[]>()
+        byDay.set(entry.day_of_week, dayMap)
+      }
+      const startKey = hhmm(entry.starts_at)
+      const list = dayMap.get(startKey)
+      if (list) list.push(entry)
+      else dayMap.set(startKey, [entry])
+    }
+    return byDay
+  }, [entries])
+
   return (
     <div className="overflow-x-auto rounded-2xl border border-[#E2E8F0] bg-white shadow-xs">
       {caption && <p className="border-b border-[#E2E8F0] px-4 py-3 text-sm font-semibold text-[#1E293B]">{caption}</p>}
@@ -75,7 +91,7 @@ export default function WeeklyTimetableGrid({
         </thead>
         <tbody>
           {DAYS.map((day, dayIndex) => {
-            const dayEntries = entries.filter((entry) => entry.day_of_week === dayIndex)
+            const dayMap = indexed.get(dayIndex)
             const occupied = new Set<string>()
             return (
               <tr key={day} className="align-top">
@@ -95,15 +111,17 @@ export default function WeeklyTimetableGrid({
                     )
                   }
                   if (occupied.has(`${dayIndex}-${column.key}`)) return null
-                  const starting = dayEntries.filter((entry) => hhmm(entry.starts_at) === column.start)
-                  if (starting.length === 0) {
+                  const starting = dayMap?.get(column.start)
+                  if (!starting || starting.length === 0) {
                     return <td key={column.key} className="border border-[#E2E8F0] bg-white px-2 py-3 text-center text-xs text-[#94A3B8]">—</td>
                   }
                   const span = Math.max(...starting.map(spanCount))
+                  const startSlotPos = SLOT_COLUMNS.findIndex((s) => s.key === column.key)
                   for (let offset = 0; offset < span; offset += 1) {
-                    const next = COLUMNS.slice(columnIndex).filter((item) => item.kind === 'slot')[offset]
+                    const next = SLOT_COLUMNS[startSlotPos + offset]
                     if (next) occupied.add(`${dayIndex}-${next.key}`)
                   }
+                  void columnIndex
                   return (
                     <td key={column.key} colSpan={span} className="border border-[#E2E8F0] bg-[#FFFDFB] px-2 py-2">
                       <div className="space-y-2">
@@ -140,4 +158,6 @@ export default function WeeklyTimetableGrid({
       </table>
     </div>
   )
-}
+})
+
+export default WeeklyTimetableGrid

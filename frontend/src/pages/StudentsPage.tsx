@@ -1,21 +1,23 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, PlusCircle, Power, ShieldCheck, Users } from 'lucide-react'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Field, Notice, SelectField, primaryButton, secondaryButton } from '../components/FormBits'
 import {
   ConfirmationDialog,
   DataTable,
   EmptyState,
   FilterPanel,
-  LoadingState,
   Modal,
   PageHeader,
   Pagination,
   SearchBar,
   StatusBadge,
+  TablePageSkeleton,
   statusToneFor,
 } from '../components/ui'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, REFERENCE_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Division = { id: string; name: string; department_id: string; academic_year_id: string; semester_id: string }
 type AcademicYear = { id: string; label: string }
@@ -37,18 +39,14 @@ type Student = {
 const PAGE_SIZE = 10
 
 export default function StudentsPage() {
-  const [students, setStudents] = useState<Student[]>([])
-  const [divisions, setDivisions] = useState<Division[]>([])
-  const [years, setYears] = useState<AcademicYear[]>([])
-  const [semesters, setSemesters] = useState<Semester[]>([])
+  const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
   const [filterDivision, setFilterDivision] = useState('')
   const [filterYear, setFilterYear] = useState('')
   const [filterSemester, setFilterSemester] = useState('')
   const [page, setPage] = useState(1)
   const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [mutationError, setMutationError] = useState('')
   const [busy, setBusy] = useState(false)
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -56,37 +54,53 @@ export default function StudentsPage() {
   const [toggleTarget, setToggleTarget] = useState<Student | null>(null)
   const [consentTarget, setConsentTarget] = useState<{ student: Student; consentGiven: boolean } | null>(null)
 
+  const studentsQuery = useQuery({
+    queryKey: queryKeys.students(),
+    queryFn: () => fetchGet<Student[]>('/students'),
+    staleTime: DIRECTORY_STALE_MS,
+  })
+  const divisionsQuery = useQuery({
+    queryKey: queryKeys.divisions,
+    queryFn: () => fetchGet<Division[]>('/divisions'),
+    staleTime: REFERENCE_STALE_MS,
+  })
+  const yearsQuery = useQuery({
+    queryKey: queryKeys.academicYears,
+    queryFn: () => fetchGet<AcademicYear[]>('/academic-years'),
+    staleTime: REFERENCE_STALE_MS,
+  })
+  const semestersQuery = useQuery({
+    queryKey: queryKeys.semesters,
+    queryFn: () => fetchGet<Semester[]>('/semesters'),
+    staleTime: REFERENCE_STALE_MS,
+  })
+
+  const students = studentsQuery.data ?? []
+  const divisions = divisionsQuery.data ?? []
+  const years = yearsQuery.data ?? []
+  const semesters = semestersQuery.data ?? []
+  const loading =
+    (studentsQuery.isPending && !studentsQuery.data) ||
+    (divisionsQuery.isPending && !divisionsQuery.data)
+  const firstQueryError = studentsQuery.error || divisionsQuery.error || yearsQuery.error || semestersQuery.error
+  const error = mutationError || (firstQueryError ? errorMessage(firstQueryError) : '')
+
+  const divisionObjMap = useMemo(() => new Map(divisions.map((d) => [d.id, d])), [divisions])
   const divisionMap = useMemo(() => new Map(divisions.map((d) => [d.id, d.name])), [divisions])
 
-  async function refresh() {
-    setLoading(true)
-    setError('')
-    try {
-      const [studentResult, divisionResult, yearResult, semesterResult] = await Promise.all([
-        api.get<Student[]>('/students'),
-        api.get<Division[]>('/divisions'),
-        api.get<AcademicYear[]>('/academic-years'),
-        api.get<Semester[]>('/semesters'),
-      ])
-      setStudents(studentResult.data)
-      setDivisions(divisionResult.data)
-      setYears(yearResult.data)
-      setSemesters(semesterResult.data)
-    } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setLoading(false)
-    }
+  async function invalidateStudents() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['students'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.adminDashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.hodDashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.facultyDashboard }),
+    ])
   }
-
-  useEffect(() => {
-    void refresh()
-  }, [])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return students.filter((student) => {
-      const division = divisions.find((item) => item.id === student.division_id)
+      const division = divisionObjMap.get(student.division_id)
       if (filterDivision && student.division_id !== filterDivision) return false
       if (filterYear && division?.academic_year_id !== filterYear) return false
       if (filterSemester && division?.semester_id !== filterSemester) return false
@@ -98,7 +112,7 @@ export default function StudentsPage() {
         (student.email ?? '').toLowerCase().includes(q)
       )
     })
-  }, [students, divisions, search, filterDivision, filterYear, filterSemester])
+  }, [students, divisionObjMap, search, filterDivision, filterYear, filterSemester])
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
@@ -107,7 +121,7 @@ export default function StudentsPage() {
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setMessage('')
-    setError('')
+    setMutationError('')
     setBusy(true)
     const form = event.currentTarget
     const body = Object.fromEntries(new FormData(form)) as Record<string, string>
@@ -119,9 +133,9 @@ export default function StudentsPage() {
       form.reset()
       setCreateOpen(false)
       setMessage('Student registered successfully.')
-      await refresh()
+      await invalidateStudents()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -129,7 +143,7 @@ export default function StudentsPage() {
 
   async function updateStudent(student: Student, event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setError('')
+    setMutationError('')
     setMessage('')
     setBusy(true)
     const body = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>
@@ -140,9 +154,9 @@ export default function StudentsPage() {
       await api.patch(`/students/${student.id}`, body)
       setEditTarget(null)
       setMessage('Student record updated.')
-      await refresh()
+      await invalidateStudents()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -151,7 +165,7 @@ export default function StudentsPage() {
   async function confirmConsent() {
     if (!consentTarget) return
     setBusy(true)
-    setError('')
+    setMutationError('')
     setMessage('')
     try {
       const { data } = await api.post(`/students/${consentTarget.student.id}/face-consent`, {
@@ -163,9 +177,9 @@ export default function StudentsPage() {
           : 'Consent withdrawal recorded.',
       )
       setConsentTarget(null)
-      await refresh()
+      await invalidateStudents()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -174,14 +188,14 @@ export default function StudentsPage() {
   async function confirmToggle() {
     if (!toggleTarget) return
     setBusy(true)
-    setError('')
+    setMutationError('')
     try {
       await api.patch(`/students/${toggleTarget.id}`, { is_active: !toggleTarget.is_active })
       setMessage(`Student ${toggleTarget.is_active ? 'deactivated' : 'reactivated'}.`)
       setToggleTarget(null)
-      await refresh()
+      await invalidateStudents()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -198,7 +212,7 @@ export default function StudentsPage() {
           <button
             type="button"
             onClick={() => {
-              setError('')
+              setMutationError('')
               setCreateOpen(true)
             }}
             disabled={!divisions.length}
@@ -277,7 +291,7 @@ export default function StudentsPage() {
       </FilterPanel>
 
       {loading ? (
-        <LoadingState message="Loading student records…" rows={5} />
+        <TablePageSkeleton rows={6} />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Users}

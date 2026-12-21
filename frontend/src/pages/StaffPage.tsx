@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, GraduationCap, Pencil, PlusCircle, Power, UserCheck } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Field, Notice, SelectField, primaryButton, secondaryButton } from '../components/FormBits'
@@ -7,15 +8,16 @@ import {
   EmptyState,
   FilterPanel,
   FormSection,
-  LoadingState,
   Modal,
   PageHeader,
   Pagination,
   SearchBar,
   StatusBadge,
+  TablePageSkeleton,
 } from '../components/ui'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
+import { DIRECTORY_STALE_MS, REFERENCE_STALE_MS, fetchGet, queryKeys } from '../services/queries'
 
 type Department = { id: string; name: string; code: string }
 type Staff = {
@@ -46,18 +48,17 @@ const PAGE_SIZE = 10
 export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
   const isFaculty = kind === 'faculty'
   const collection = isFaculty ? '/admin/faculty' : '/admin/hods'
+  const staffKey = isFaculty ? queryKeys.adminFaculty : queryKeys.adminHods
   const title = isFaculty ? 'Faculty Management' : 'HOD Management'
   const singular = isFaculty ? 'Faculty' : 'HOD'
+  const queryClient = useQueryClient()
 
-  const [rows, setRows] = useState<Staff[]>([])
-  const [departments, setDepartments] = useState<Department[]>([])
   const [search, setSearch] = useState('')
   const [deptFilter, setDeptFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all')
   const [page, setPage] = useState(1)
-  const [error, setError] = useState('')
+  const [mutationError, setMutationError] = useState('')
   const [success, setSuccess] = useState('')
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -65,26 +66,34 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
   const [editTarget, setEditTarget] = useState<Staff | null>(null)
   const [confirmTarget, setConfirmTarget] = useState<Staff | null>(null)
 
+  const staffQuery = useQuery({
+    queryKey: staffKey,
+    queryFn: () => fetchGet<Staff[]>(collection),
+    staleTime: DIRECTORY_STALE_MS,
+  })
+  const deptQuery = useQuery({
+    queryKey: queryKeys.departments,
+    queryFn: () => fetchGet<Department[]>('/departments'),
+    staleTime: REFERENCE_STALE_MS,
+  })
+
+  const rows = staffQuery.data ?? []
+  const departments = deptQuery.data ?? []
+  const loading = (staffQuery.isPending && !staffQuery.data) || (deptQuery.isPending && !deptQuery.data)
+  const error = mutationError || (staffQuery.error ? errorMessage(staffQuery.error) : '') || (deptQuery.error ? errorMessage(deptQuery.error) : '')
+
   const deptMap = useMemo(
     () => new Map(departments.map((department) => [department.id, `${department.code} · ${department.name}`])),
     [departments],
   )
 
-  async function refresh() {
-    setLoading(true)
-    setError('')
-    try {
-      const [staffResult, departmentResult] = await Promise.all([
-        api.get<Staff[]>(collection),
-        api.get<Department[]>('/departments'),
-      ])
-      setRows(staffResult.data)
-      setDepartments(departmentResult.data)
-    } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setLoading(false)
-    }
+  async function invalidateStaff() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: staffKey }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.adminDashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.hodDashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.hodFaculty }),
+    ])
   }
 
   useEffect(() => {
@@ -92,7 +101,8 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
     setDeptFilter('')
     setStatusFilter('all')
     setPage(1)
-    void refresh()
+    setMutationError('')
+    setSuccess('')
   }, [collection])
 
   const filtered = useMemo(() => {
@@ -118,7 +128,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setError('')
+    setMutationError('')
     setSuccess('')
     setBusy(true)
     const form = event.currentTarget
@@ -147,9 +157,9 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
       form.reset()
       setCreateOpen(false)
       setSuccess(`${singular} account created successfully.`)
-      await refresh()
+      await invalidateStaff()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -157,7 +167,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
 
   async function updateProfile(row: Staff, event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setError('')
+    setMutationError('')
     setSuccess('')
     setBusy(true)
     const form = event.currentTarget
@@ -184,9 +194,9 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
       await api.patch(`${collection}/${row.id}`, body)
       setEditTarget(null)
       setSuccess(`${singular} profile updated successfully.`)
-      await refresh()
+      await invalidateStaff()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -195,14 +205,14 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
   async function toggleActive() {
     if (!confirmTarget) return
     setBusy(true)
-    setError('')
+    setMutationError('')
     try {
       await api.patch(`/users/${confirmTarget.user_id}`, { is_active: !confirmTarget.is_active })
       setSuccess(`Account ${confirmTarget.is_active ? 'deactivated' : 'reactivated'}.`)
       setConfirmTarget(null)
-      await refresh()
+      await invalidateStaff()
     } catch (reason) {
-      setError(errorMessage(reason))
+      setMutationError(errorMessage(reason))
     } finally {
       setBusy(false)
     }
@@ -225,7 +235,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
           <button
             type="button"
             onClick={() => {
-              setError('')
+              setMutationError('')
               setCreateOpen(true)
             }}
             disabled={departments.length === 0}
@@ -300,7 +310,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
       </FilterPanel>
 
       {loading ? (
-        <LoadingState message={`Loading ${singular.toLowerCase()} records…`} rows={5} />
+        <TablePageSkeleton rows={6} withSummary />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={isFaculty ? GraduationCap : UserCheck}

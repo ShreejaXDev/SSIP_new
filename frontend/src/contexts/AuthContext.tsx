@@ -18,6 +18,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     user,
     loading,
     async login(email, password, role) {
+      clearReadCache()
       const { data } = await api.post<{ access_token: string }>('/auth/login', { email, password, role })
       sessionStorage.setItem('access_token', data.access_token)
       const profile = await api.get<AppUser>('/auth/me')

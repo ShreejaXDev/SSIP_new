@@ -6,6 +6,7 @@ from collections import defaultdict
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.models import (AcademicYear, AttendanceRecord, AttendanceStatus, Division,
@@ -33,7 +34,7 @@ def as_classroom_time(value: datetime) -> datetime:
 def faculty_profile(db: Session, user: User) -> Faculty:
     if user.role not in (Role.FACULTY, Role.HOD):
         raise HTTPException(403, "Faculty role required")
-    profile = db.query(Faculty).filter_by(user_id=user.id).first()
+    profile = user.faculty or db.query(Faculty).filter_by(user_id=user.id).first()
     if not profile:
         raise HTTPException(403, "Faculty profile is not assigned")
     return profile
@@ -43,7 +44,7 @@ def owned_session(db: Session, user: User, session_id: uuid.UUID) -> LectureSess
     session = db.get(LectureSession, session_id)
     allowed = False
     if session and user.role == Role.FACULTY:
-        profile = db.query(Faculty).filter_by(user_id=user.id).first()
+        profile = user.faculty or db.query(Faculty).filter_by(user_id=user.id).first()
         allowed = bool(profile and session.faculty_id == profile.id)
     elif session and user.role == Role.HOD:
         department_id = scoped_department(user, db)
@@ -56,10 +57,10 @@ def owned_session(db: Session, user: User, session_id: uuid.UUID) -> LectureSess
 
 def can_access_timetable_entry(db: Session, user: User, entry: TimetableEntry) -> bool:
     if user.role == Role.FACULTY:
-        profile = db.query(Faculty).filter_by(user_id=user.id).first()
+        profile = user.faculty or db.query(Faculty).filter_by(user_id=user.id).first()
         return bool(profile and entry.faculty_id == profile.id)
     if user.role == Role.HOD:
-        profile = db.query(Faculty).filter_by(user_id=user.id).first()
+        profile = user.faculty or db.query(Faculty).filter_by(user_id=user.id).first()
         if profile and entry.faculty_id == profile.id:
             return True
         division = db.get(Division, entry.division_id)
@@ -68,12 +69,20 @@ def can_access_timetable_entry(db: Session, user: User, entry: TimetableEntry) -
 
 
 def faculty_timetable(db: Session, user: User) -> list[dict]:
-    query = db.query(TimetableEntry, Subject, Division, AcademicYear).join(Subject, Subject.id == TimetableEntry.subject_id).join(Division, Division.id == TimetableEntry.division_id).join(AcademicYear, AcademicYear.id == TimetableEntry.academic_year_id).filter(TimetableEntry.active.is_(True))
+    query = (
+        db.query(TimetableEntry, Subject, Division, AcademicYear, Faculty, User)
+        .join(Subject, Subject.id == TimetableEntry.subject_id)
+        .join(Division, Division.id == TimetableEntry.division_id)
+        .join(AcademicYear, AcademicYear.id == TimetableEntry.academic_year_id)
+        .outerjoin(Faculty, Faculty.id == TimetableEntry.faculty_id)
+        .outerjoin(User, User.id == Faculty.user_id)
+        .filter(TimetableEntry.active.is_(True))
+    )
     if user.role == Role.FACULTY:
         faculty = faculty_profile(db, user)
         query = query.filter(TimetableEntry.faculty_id == faculty.id)
     elif user.role == Role.HOD:
-        faculty = db.query(Faculty).filter_by(user_id=user.id).first()
+        faculty = user.faculty or db.query(Faculty).filter_by(user_id=user.id).first()
         if faculty:
             query = query.filter(TimetableEntry.faculty_id == faculty.id)
         else:
@@ -83,9 +92,7 @@ def faculty_timetable(db: Session, user: User) -> list[dict]:
     rows = query.order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
     now = now_local()
     result = []
-    for entry, subject, division, year in rows:
-        faculty = db.get(Faculty, entry.faculty_id) if entry.faculty_id else None
-        faculty_user = db.get(User, faculty.user_id) if faculty else None
+    for entry, subject, division, year, faculty, faculty_user in rows:
         result.append({"id": entry.id, "faculty_id": faculty.id if faculty else None,
                        "faculty_name": faculty_user.full_name if faculty_user else None,
                        "faculty_abbreviation": faculty.abbreviation if faculty else None,
@@ -148,10 +155,11 @@ def set_attendance(db: Session, user: User, session: LectureSession, student_id:
 
 
 def attendance_counts(db: Session, session: LectureSession) -> tuple[int, int, int]:
-    total = db.query(Student.id).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).count()
-    present = db.query(AttendanceRecord.id).filter(AttendanceRecord.lecture_session_id == session.id, AttendanceRecord.status.in_([AttendanceStatus.PRESENT, AttendanceStatus.MANUAL_PRESENT])).count()
-    absent = db.query(AttendanceRecord.id).filter(AttendanceRecord.lecture_session_id == session.id, AttendanceRecord.status.in_([AttendanceStatus.ABSENT, AttendanceStatus.MANUAL_ABSENT])).count()
-    return total, present, absent
+    total = db.query(func.count(Student.id)).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).scalar() or 0
+    present_expr = func.coalesce(func.sum(case((AttendanceRecord.status.in_([AttendanceStatus.PRESENT, AttendanceStatus.MANUAL_PRESENT]), 1), else_=0)), 0)
+    absent_expr = func.coalesce(func.sum(case((AttendanceRecord.status.in_([AttendanceStatus.ABSENT, AttendanceStatus.MANUAL_ABSENT]), 1), else_=0)), 0)
+    present, absent = db.query(present_expr, absent_expr).filter(AttendanceRecord.lecture_session_id == session.id).one()
+    return int(total), int(present), int(absent)
 
 
 def finalize_attendance(db: Session, session: LectureSession) -> tuple[int, int, int]:
@@ -161,11 +169,11 @@ def finalize_attendance(db: Session, session: LectureSession) -> tuple[int, int,
     if elapsed < ATTENDANCE_WINDOW:
         remaining = int((ATTENDANCE_WINDOW - elapsed).total_seconds())
         raise HTTPException(409, f"Attendance phase is still active for {remaining} more seconds")
-    students = db.query(Student).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).all()
-    for student in students:
-        existing = db.query(AttendanceRecord).filter_by(lecture_session_id=session.id, student_id=student.id).first()
-        if not existing:
-            db.add(AttendanceRecord(lecture_session_id=session.id, student_id=student.id,
+    student_ids = [row.id for row in db.query(Student.id).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).all()]
+    existing_ids = {row.student_id for row in db.query(AttendanceRecord.student_id).filter_by(lecture_session_id=session.id).all()}
+    for student_id in student_ids:
+        if student_id not in existing_ids:
+            db.add(AttendanceRecord(lecture_session_id=session.id, student_id=student_id,
                                     status=AttendanceStatus.ABSENT, source="collection_closed"))
     session.status = LectureStatus.ATTENDANCE_FINALIZED
     db.flush()
@@ -212,10 +220,14 @@ def finalize_engagement(db: Session, session: LectureSession) -> int:
     grouped: dict[uuid.UUID, list[EngagementObservation]] = defaultdict(list)
     for observation in observations:
         grouped[observation.student_id].append(observation)
+    existing_summaries = {
+        s.student_id: s
+        for s in db.query(StudentEngagementSummary).filter_by(lecture_session_id=session.id).all()
+    }
     for student_id, rows in grouped.items():
         score = round(mean([row.score for row in rows]), 4)
         category = "high" if score >= .75 else "moderate" if score >= .45 else "low"
-        summary = db.query(StudentEngagementSummary).filter_by(lecture_session_id=session.id, student_id=student_id).first()
+        summary = existing_summaries.get(student_id)
         if not summary:
             summary = StudentEngagementSummary(lecture_session_id=session.id, student_id=student_id)
             db.add(summary)
@@ -226,9 +238,7 @@ def finalize_engagement(db: Session, session: LectureSession) -> int:
     return len(grouped)
 
 
-def attendance_report(db: Session, session: LectureSession) -> dict:
-    students = db.query(Student).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).order_by(Student.roll_number).all()
-    records = {record.student_id: record for record in db.query(AttendanceRecord).filter_by(lecture_session_id=session.id).all()}
+def _build_attendance_dict(session: LectureSession, students: list[Student], records: dict[uuid.UUID, AttendanceRecord]) -> dict:
     present = []
     absent = []
     all_students = []
@@ -254,15 +264,14 @@ def attendance_report(db: Session, session: LectureSession) -> dict:
             "present_students": present, "absent_students": absent, "students": all_students}
 
 
-def report_payload(db: Session, session: LectureSession) -> dict:
-    report = db.query(LectureReport).filter_by(lecture_session_id=session.id).first()
-    if not report:
-        raise HTTPException(404, "Lecture report is not ready")
-    attendance = attendance_report(db, session)
-    subject = db.get(Subject, session.subject_id)
-    division = db.get(Division, session.division_id)
-    present_ids = [student["student_id"] for student in attendance["present_students"]]
-    summaries = {summary.student_id: summary for summary in db.query(StudentEngagementSummary).filter_by(lecture_session_id=session.id).all()}
+def _build_report_dict(
+    session: LectureSession,
+    report: LectureReport,
+    attendance: dict,
+    subject: Subject | None,
+    division: Division | None,
+    summaries: dict[uuid.UUID, StudentEngagementSummary],
+) -> dict:
     counts = {"high": 0, "moderate": 0, "low": 0, "insufficient_evidence": 0}
     students = []
     for item in attendance["present_students"]:
@@ -279,6 +288,63 @@ def report_payload(db: Session, session: LectureSession) -> dict:
             "attendance_percentage": report.attendance_percentage,
             "average_classroom_engagement": report.average_engagement,
             "engagement_distribution": counts, "students": students}
+
+
+def attendance_report(db: Session, session: LectureSession) -> dict:
+    students = db.query(Student).filter(Student.division_id == session.division_id, Student.is_active.is_(True)).order_by(Student.roll_number).all()
+    records = {record.student_id: record for record in db.query(AttendanceRecord).filter_by(lecture_session_id=session.id).all()}
+    return _build_attendance_dict(session, students, records)
+
+
+def report_payload(db: Session, session: LectureSession) -> dict:
+    report = db.query(LectureReport).filter_by(lecture_session_id=session.id).first()
+    if not report:
+        raise HTTPException(404, "Lecture report is not ready")
+    attendance = attendance_report(db, session)
+    subject = db.get(Subject, session.subject_id)
+    division = db.get(Division, session.division_id)
+    summaries = {summary.student_id: summary for summary in db.query(StudentEngagementSummary).filter_by(lecture_session_id=session.id).all()}
+    return _build_report_dict(session, report, attendance, subject, division, summaries)
+
+
+def batch_report_payloads(db: Session, sessions: list[LectureSession]) -> list[dict]:
+    if not sessions:
+        return []
+    session_ids = [s.id for s in sessions]
+    subject_ids = {s.subject_id for s in sessions}
+    division_ids = {s.division_id for s in sessions}
+
+    reports = {r.lecture_session_id: r for r in db.query(LectureReport).filter(LectureReport.lecture_session_id.in_(session_ids)).all()}
+    subjects = {s.id: s for s in db.query(Subject).filter(Subject.id.in_(subject_ids)).all()}
+    divisions = {d.id: d for d in db.query(Division).filter(Division.id.in_(division_ids)).all()}
+
+    students_by_div: dict[uuid.UUID, list[Student]] = defaultdict(list)
+    for student in db.query(Student).filter(Student.division_id.in_(division_ids), Student.is_active.is_(True)).order_by(Student.roll_number).all():
+        students_by_div[student.division_id].append(student)
+
+    records_by_session: dict[uuid.UUID, dict[uuid.UUID, AttendanceRecord]] = defaultdict(dict)
+    for rec in db.query(AttendanceRecord).filter(AttendanceRecord.lecture_session_id.in_(session_ids)).all():
+        records_by_session[rec.lecture_session_id][rec.student_id] = rec
+
+    summaries_by_session: dict[uuid.UUID, dict[uuid.UUID, StudentEngagementSummary]] = defaultdict(dict)
+    for summary in db.query(StudentEngagementSummary).filter(StudentEngagementSummary.lecture_session_id.in_(session_ids)).all():
+        summaries_by_session[summary.lecture_session_id][summary.student_id] = summary
+
+    output = []
+    for session in sessions:
+        report = reports.get(session.id)
+        if not report:
+            continue
+        attendance = _build_attendance_dict(session, students_by_div.get(session.division_id, []), records_by_session.get(session.id, {}))
+        output.append(_build_report_dict(
+            session,
+            report,
+            attendance,
+            subjects.get(session.subject_id),
+            divisions.get(session.division_id),
+            summaries_by_session.get(session.id, {}),
+        ))
+    return output
 
 
 def session_payload(db: Session, session: LectureSession) -> dict:

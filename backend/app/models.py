@@ -166,7 +166,10 @@ class Student(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     division: Mapped[Division] = relationship(back_populates="students")
     face_embedding: Mapped["StudentFaceEmbedding | None"] = relationship(back_populates="student", uselist=False, cascade="all, delete-orphan")
-    __table_args__ = (UniqueConstraint("division_id", "roll_number", name="uq_student_roll_in_division"),)
+    __table_args__ = (
+        UniqueConstraint("division_id", "roll_number", name="uq_student_roll_in_division"),
+        Index("ix_student_division_active", "division_id", "is_active"),
+    )
 
 
 class StudentFaceEmbedding(Base):
@@ -187,6 +190,7 @@ class StudentFaceConsent(Base):
     recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     consent_given: Mapped[bool] = mapped_column(Boolean, nullable=False)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (Index("ix_face_consent_student_recorded", "student_id", "recorded_at"),)
 
 
 class AuditLog(Base):
@@ -213,7 +217,7 @@ class FacultySubjectAssignment(Base):
     faculty_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("faculty.id", ondelete="CASCADE"), index=True)
     subject_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("subjects.id", ondelete="RESTRICT"), index=True)
     division_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("divisions.id", ondelete="RESTRICT"), index=True)
-    academic_year_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("academic_years.id", ondelete="RESTRICT"))
+    academic_year_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("academic_years.id", ondelete="RESTRICT"), index=True)
     faculty: Mapped[Faculty] = relationship(back_populates="subjects")
     __table_args__ = (UniqueConstraint("faculty_id", "subject_id", "division_id", "academic_year_id", name="uq_faculty_assignment"),)
 
@@ -234,7 +238,11 @@ class TimetableEntry(Base):
     effective_from: Mapped[date | None] = mapped_column(Date)
     notes: Mapped[str | None] = mapped_column(Text)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    __table_args__ = (Index("ix_timetable_day_start", "day_of_week", "starts_at"),)
+    __table_args__ = (
+        Index("ix_timetable_day_start", "day_of_week", "starts_at"),
+        Index("ix_timetable_division_active", "division_id", "active"),
+        Index("ix_timetable_faculty_active", "faculty_id", "active"),
+    )
 
 
 class LectureSession(Base):
@@ -242,14 +250,18 @@ class LectureSession(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     timetable_entry_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("timetable_entries.id", ondelete="SET NULL"), index=True)
     faculty_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("faculty.id", ondelete="RESTRICT"), index=True)
-    subject_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("subjects.id", ondelete="RESTRICT"))
+    subject_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("subjects.id", ondelete="RESTRICT"), index=True)
     division_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("divisions.id", ondelete="RESTRICT"), index=True)
     scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[LectureStatus] = mapped_column(Enum(LectureStatus, name="lecture_status"), default=LectureStatus.SCHEDULED, index=True)
     topic: Mapped[str | None] = mapped_column(String(240))
-    __table_args__ = (Index("uq_lecture_timetable_schedule", "timetable_entry_id", "scheduled_at", unique=True),)
+    __table_args__ = (
+        Index("uq_lecture_timetable_schedule", "timetable_entry_id", "scheduled_at", unique=True),
+        Index("ix_lecture_faculty_status_sched", "faculty_id", "status", "scheduled_at"),
+        Index("ix_lecture_division_sched", "division_id", "scheduled_at"),
+    )
 
 
 class AttendanceRecord(Base):
@@ -260,7 +272,10 @@ class AttendanceRecord(Base):
     status: Mapped[AttendanceStatus] = mapped_column(Enum(AttendanceStatus, name="attendance_status"))
     recognized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source: Mapped[str] = mapped_column(String(24), default="manual")
-    __table_args__ = (UniqueConstraint("lecture_session_id", "student_id", name="uq_attendance_student_session"),)
+    __table_args__ = (
+        UniqueConstraint("lecture_session_id", "student_id", name="uq_attendance_student_session"),
+        Index("ix_attendance_session_status", "lecture_session_id", "status"),
+    )
 
 
 class EngagementObservation(Base):
