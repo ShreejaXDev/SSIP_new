@@ -82,7 +82,7 @@ export default function HodFacultyPage() {
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3.5">
                     {f.profile_photo_url ? (
-                      <img src={f.profile_photo_url} className="size-14 rounded-2xl object-cover" alt="" />
+                      <img loading="lazy" decoding="async" src={f.profile_photo_url} className="size-14 rounded-2xl object-cover" alt="" />
                     ) : (
                       <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-[#FDF2F4] text-lg font-bold text-[#800020] border border-[#F8C8D1]">
                         {f.full_name[0]}

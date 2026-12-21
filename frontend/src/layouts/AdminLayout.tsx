@@ -1,3 +1,4 @@
+import { preloadRoute } from '../routePages'
 import { useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import {
@@ -96,6 +97,8 @@ export default function AdminLayout() {
                       <NavLink
                         key={item.to}
                         to={item.to}
+                        onMouseEnter={() => preloadRoute(item.to)}
+                        onFocus={() => preloadRoute(item.to)}
                         end={item.end}
                         onClick={() => setMobileOpen(false)}
                         className={({ isActive }) =>

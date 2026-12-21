@@ -313,7 +313,7 @@ export default function StudentsPage() {
                 <td className="px-4 py-3.5">
                   <div className="flex items-center gap-3">
                     {student.profile_photo_url ? (
-                      <img src={student.profile_photo_url} alt="" className="size-10 rounded-full object-cover" />
+                      <img loading="lazy" decoding="async" src={student.profile_photo_url} alt="" className="size-10 rounded-full object-cover" />
                     ) : (
                       <div className="grid size-10 shrink-0 place-items-center rounded-full bg-[#FDF2F4] text-xs font-bold text-[#800020] border border-[#F8C8D1]">
                         {student.full_name.slice(0, 1).toUpperCase()}

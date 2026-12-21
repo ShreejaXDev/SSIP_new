@@ -89,7 +89,7 @@ export default function StudentReportPage() {
             <Card className="md:col-span-2">
               <div className="flex items-center gap-4">
                 {data.student.profile_photo_url ? (
-                  <img src={data.student.profile_photo_url} alt="" className="size-14 rounded-2xl object-cover" />
+                  <img loading="lazy" decoding="async" src={data.student.profile_photo_url} alt="" className="size-14 rounded-2xl object-cover" />
                 ) : (
                   <div className="grid size-14 place-items-center rounded-2xl bg-[#FDF2F4] text-lg font-bold text-[#800020] border border-[#F8C8D1]">
                     {data.student.full_name.slice(0, 1)}

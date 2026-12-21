@@ -1,25 +1,12 @@
+import { AcademicStructurePage, ClassroomPage, DashboardPage, DepartmentTimetablePage, FacultyDashboardPage, HistoryPage, HodDashboardPage, HodFacultyPage, HodStudentsPage, LectureReportPage, ProfilePage, ReportsPage, StaffPage, StudentReportPage, StudentsPage } from './routePages'
+import { Suspense, type ReactElement } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
 import AdminLayout from './layouts/AdminLayout'
 import FacultyLayout from './layouts/FacultyLayout'
-import AcademicStructurePage from './pages/AcademicStructurePage'
-import ClassroomPage from './pages/ClassroomPage'
-import DashboardPage from './pages/DashboardPage'
-import DepartmentTimetablePage from './pages/DepartmentTimetablePage'
-import FacultyDashboardPage from './pages/FacultyDashboardPage'
 import FacultyLoginPage from './pages/FacultyLoginPage'
-import HistoryPage from './pages/HistoryPage'
-import HodDashboardPage from './pages/HodDashboardPage'
-import HodFacultyPage from './pages/HodFacultyPage'
-import HodStudentsPage from './pages/HodStudentsPage'
 import LandingPage from './pages/LandingPage'
-import LectureReportPage from './pages/LectureReportPage'
 import LoginPage from './pages/LoginPage'
-import ProfilePage from './pages/ProfilePage'
-import ReportsPage from './pages/ReportsPage'
-import StaffPage from './pages/StaffPage'
-import StudentReportPage from './pages/StudentReportPage'
-import StudentsPage from './pages/StudentsPage'
 
 function AdminRoutes() {
   const { user, loading } = useAuth()
@@ -44,12 +31,12 @@ function AdminRoutes() {
   return (
     <Routes>
       <Route element={<AdminLayout />}>
-        <Route index element={<DashboardPage />} />
-        <Route path="faculty" element={<StaffPage kind="faculty" />} />
-        <Route path="hods" element={<StaffPage kind="hod" />} />
-        <Route path="students" element={<StudentsPage />} />
-        <Route path="academic-structure" element={<AcademicStructurePage />} />
-        <Route path="profile" element={<ProfilePage />} />
+        <Route index element={page(<DashboardPage />)} />
+        <Route path="faculty" element={page(<StaffPage kind="faculty" />)} />
+        <Route path="hods" element={page(<StaffPage kind="hod" />)} />
+        <Route path="students" element={page(<StudentsPage />)} />
+        <Route path="academic-structure" element={page(<AcademicStructurePage />)} />
+        <Route path="profile" element={page(<ProfilePage />)} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>
     </Routes>
@@ -79,14 +66,14 @@ function FacultyRoutes() {
   return (
     <Routes>
       <Route element={<FacultyLayout />}>
-        <Route index element={<FacultyDashboardPage />} />
-        <Route path="timetable" element={<FacultyDashboardPage showGreeting={false} />} />
-        <Route path="classroom/:entryId" element={<ClassroomPage />} />
-        <Route path="reports" element={<ReportsPage />} />
-        <Route path="reports/:sessionId" element={<LectureReportPage />} />
-        <Route path="reports/:sessionId/students/:studentId" element={<StudentReportPage />} />
-        <Route path="history" element={<HistoryPage />} />
-        <Route path="profile" element={<ProfilePage />} />
+        <Route index element={page(<FacultyDashboardPage />)} />
+        <Route path="timetable" element={page(<FacultyDashboardPage showGreeting={false} />)} />
+        <Route path="classroom/:entryId" element={page(<ClassroomPage />)} />
+        <Route path="reports" element={page(<ReportsPage />)} />
+        <Route path="reports/:sessionId" element={page(<LectureReportPage />)} />
+        <Route path="reports/:sessionId/students/:studentId" element={page(<StudentReportPage />)} />
+        <Route path="history" element={page(<HistoryPage />)} />
+        <Route path="profile" element={page(<ProfilePage />)} />
         <Route path="*" element={<Navigate to="/faculty" replace />} />
       </Route>
     </Routes>
@@ -116,17 +103,17 @@ function HodRoutes() {
   return (
     <Routes>
       <Route element={<FacultyLayout />}>
-        <Route index element={<HodDashboardPage />} />
-        <Route path="timetable" element={<FacultyDashboardPage showGreeting={false} />} />
-        <Route path="classroom/:entryId" element={<ClassroomPage />} />
-        <Route path="reports" element={<ReportsPage />} />
-        <Route path="reports/:sessionId" element={<LectureReportPage />} />
-        <Route path="reports/:sessionId/students/:studentId" element={<StudentReportPage />} />
-        <Route path="history" element={<HistoryPage />} />
-        <Route path="department-timetable" element={<DepartmentTimetablePage />} />
-        <Route path="students" element={<HodStudentsPage />} />
-        <Route path="faculty" element={<HodFacultyPage />} />
-        <Route path="profile" element={<ProfilePage />} />
+        <Route index element={page(<HodDashboardPage />)} />
+        <Route path="timetable" element={page(<FacultyDashboardPage showGreeting={false} />)} />
+        <Route path="classroom/:entryId" element={page(<ClassroomPage />)} />
+        <Route path="reports" element={page(<ReportsPage />)} />
+        <Route path="reports/:sessionId" element={page(<LectureReportPage />)} />
+        <Route path="reports/:sessionId/students/:studentId" element={page(<StudentReportPage />)} />
+        <Route path="history" element={page(<HistoryPage />)} />
+        <Route path="department-timetable" element={page(<DepartmentTimetablePage />)} />
+        <Route path="students" element={page(<HodStudentsPage />)} />
+        <Route path="faculty" element={page(<HodFacultyPage />)} />
+        <Route path="profile" element={page(<ProfilePage />)} />
         <Route path="*" element={<Navigate to="/hod" replace />} />
       </Route>
     </Routes>
@@ -149,3 +136,13 @@ export default function App() {
     </AuthProvider>
   )
 }
+
+function PageLoading() {
+  return <div role="status" aria-label="Loading page" className="mx-auto max-w-7xl space-y-4 p-6">
+    <div className="h-7 w-56 animate-pulse rounded-lg bg-slate-200" />
+    <div className="h-4 w-80 max-w-full animate-pulse rounded bg-slate-100" />
+    <div className="grid gap-4 sm:grid-cols-3">{[0,1,2].map(i => <div key={i} className="h-28 animate-pulse rounded-2xl bg-slate-100" />)}</div>
+  </div>
+}
+
+function page(element: ReactElement) { return <Suspense fallback={<PageLoading />}>{element}</Suspense> }

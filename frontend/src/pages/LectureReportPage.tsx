@@ -263,7 +263,7 @@ export default function LectureReportPage() {
                       onClick={() => navigate(`${base}/reports/${sessionId}/students/${student.student_id}`)}
                     >
                       {student.profile_photo_url ? (
-                        <img src={student.profile_photo_url} alt="" className="size-8 rounded-full object-cover" />
+                        <img loading="lazy" decoding="async" src={student.profile_photo_url} alt="" className="size-8 rounded-full object-cover" />
                       ) : (
                         <span className="grid size-8 place-items-center rounded-full bg-[#FDF2F4] text-xs font-bold text-[#800020] border border-[#F8C8D1]">
                           {student.student_name.slice(0, 1)}

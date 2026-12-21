@@ -179,7 +179,7 @@ export default function HodStudentsPage() {
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-3">
                     {s.profile_photo_url ? (
-                      <img src={s.profile_photo_url} className="size-9 rounded-full object-cover" alt="" />
+                      <img loading="lazy" decoding="async" src={s.profile_photo_url} className="size-9 rounded-full object-cover" alt="" />
                     ) : (
                       <span className="grid size-9 place-items-center rounded-full bg-[#FDF2F4] text-xs font-bold text-[#800020] border border-[#F8C8D1]">
                         {s.full_name[0]}

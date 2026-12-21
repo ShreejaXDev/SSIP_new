@@ -329,7 +329,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
                 <td className="px-4 py-3.5">
                   <div className="flex items-center gap-3">
                     {row.profile_photo_url ? (
-                      <img src={row.profile_photo_url} alt="" className="size-10 rounded-full object-cover" />
+                      <img loading="lazy" decoding="async" src={row.profile_photo_url} alt="" className="size-10 rounded-full object-cover" />
                     ) : (
                       <div className="grid size-10 shrink-0 place-items-center rounded-full bg-[#FDF2F4] text-xs font-bold text-[#800020] border border-[#F8C8D1]">
                         {row.full_name.slice(0, 1).toUpperCase()}
@@ -461,7 +461,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
           <div className="space-y-4">
             <div className="flex items-center gap-4 rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-4">
               {viewTarget.profile_photo_url ? (
-                <img src={viewTarget.profile_photo_url} alt="" className="size-16 rounded-2xl object-cover" />
+                <img loading="lazy" decoding="async" src={viewTarget.profile_photo_url} alt="" className="size-16 rounded-2xl object-cover" />
               ) : (
                 <div className="grid size-16 place-items-center rounded-2xl bg-[#800020] text-lg font-bold text-white">
                   {viewTarget.full_name.slice(0, 1).toUpperCase()}

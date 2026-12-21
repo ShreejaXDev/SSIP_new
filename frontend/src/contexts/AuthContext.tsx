@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { api } from '../services/api'
+import { api, clearReadCache } from '../services/api'
 
 export type AppUser = { id: string; full_name: string; email: string; role: 'admin' | 'faculty' | 'hod'; is_active: boolean; profile_photo_url?: string | null }
 type AuthContextValue = { user: AppUser | null; loading: boolean; login: (email: string, password: string, role: AppUser['role']) => Promise<AppUser>; refreshUser: () => Promise<void>; logout: () => void }
@@ -25,7 +25,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return profile.data
     },
     async refreshUser() { const profile = await api.get<AppUser>('/auth/me'); setUser(profile.data) },
-    logout() { sessionStorage.removeItem('access_token'); setUser(null) },
+    logout() { clearReadCache(); sessionStorage.removeItem('access_token'); setUser(null) },
   }), [user, loading])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
