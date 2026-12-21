@@ -6,6 +6,21 @@ Fresh implementation of the VargDarpan classroom attendance and academic analyti
 
 Phase 1 established the React + TypeScript + Vite frontend shell and FastAPI service. Phase 2 added normalized PostgreSQL models, Alembic, signed-token authentication, and department-scoped academic/timetable APIs. Phase 3 added the Admin dashboard, staff/student account management, academic structure management, and consent records. Phase 4 added the Faculty lecture, attendance, history, and reporting workflow. Phase 5 added the HOD workspace and department-level timetable, student, faculty, and lecture oversight. Phase 6 added the isolated local vision pipeline and evaluation tools. Phase 7 adds the authenticated observation bridge from a vision runner into lecture reports. The logo and primary palette come from the original VargDarpan repository at revision a27a0a1. Neon credentials are not committed; set `DATABASE_URL` in `backend/.env` before applying migrations.
 
+## Project background
+
+VargDarpan (વર્ગDarpan) began under the Student Startup and Innovation Policy (SSIP). The [original repository](https://github.com/ThummarDarshan/SSIP) documents the classroom attendance and faculty insights concept, camera workflow, and original architecture. This version preserves the brand identity and provides fresh Admin, HOD, and Faculty workspaces.
+
+The reference used OpenCV SFace for identity matching and MediaPipe for visual features. The current repository contains local vision experiments and evaluation tools in `ml_training/` and an authenticated observation API. The browser currently provides camera preview and manual attendance controls. Classroom accuracy and automatic camera integration remain pending.
+
+### Current workflow
+
+1. Admin manages departments, academic structure, staff, students, and timetables.
+2. Faculty opens an assigned lecture and records attendance.
+3. HOD reviews department schedules, staff, students, and lecture reports.
+4. Reports use saved attendance and available observations, with insufficient evidence shown when observations are missing.
+
+See [architecture notes](docs/architecture.md), [performance measurements](docs/performance.md), and [vision documentation](ml_training/README.md).
+
 ## Layout
 
 - `frontend/` — React, TypeScript, Vite, Tailwind, routing, API client, Recharts.
@@ -28,23 +43,6 @@ uvicorn app.main:app --reload
 ```
 
 After migrations are applied, create the first Admin interactively with `python -m app.bootstrap_admin` from `backend/`. Password entry is hidden and the value is hashed before storage.
-
-Alternatively, to seed the default **Admin**, **HOD**, and **Faculty** accounts (with department-scoped profiles for HOD and Faculty), run:
-
-```powershell
-cd backend
-.\.venv\Scripts\python.exe -m app.seed_roles
-```
-
-### Default Role-Based Login Credentials
-
-| Role | Login Path | Email | Password | Access Scope |
-| :--- | :--- | :--- | :--- | :--- |
-| **Admin** | `/login` | `admin@charusat.ac.in` | `admin@123` | Full system administration (staff, students, academic structure, departments) |
-| **HOD** | `/hod/login` | `hod@charusat.ac.in` | `hod@123` | Department-scoped HOD dashboard, department timetable, students, faculty, and lectures |
-| **Faculty** | `/faculty/login` | `faculty@charusat.ac.in` | `faculty@123` | Faculty workspace, personal timetable, classroom sessions, reports, and history |
-
-> **Note:** Change these demo passwords in production or via the Profile page after signing in.
 
 Frontend (Node 20+):
 
