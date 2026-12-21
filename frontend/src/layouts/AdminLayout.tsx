@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import {
   Building2,
+  CalendarDays,
   GraduationCap,
   LayoutDashboard,
   LogOut,
@@ -33,6 +34,7 @@ const navGroups = [
     title: 'Institution',
     items: [
       { to: '/admin/academic-structure', label: 'Academic Structure', icon: Building2, end: false },
+      { to: '/admin/timetable', label: 'Timetable Management', icon: CalendarDays, end: false },
       { to: '/admin/profile', label: 'My Profile', icon: UserCog, end: false },
     ],
   },

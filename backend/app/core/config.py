@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         configured = {origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()}
-        configured.update({"http://localhost:5173", "http://127.0.0.1:5173"})
+        configured.update({"http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:5174", "http://127.0.0.1:5174"})
         return sorted(configured)
 
 

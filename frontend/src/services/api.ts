@@ -9,7 +9,7 @@ api.interceptors.request.use((config) => {
 })
 
 // Cache only read-mostly collections. Lecture sessions and identity checks always go to the server.
-const reference = /^\/(departments|academic-years|semesters|divisions|subjects|faculty-assignments|admin\/faculty|admin\/hods|hod\/faculty|students|timetable)$/
+const reference = /^\/(departments|academic-years|semesters|divisions|subjects|faculty-assignments|admin\/faculty|admin\/hods|hod\/faculty|students|timetable|timetable\/slots|batches)$/
 const summaries = /^\/(admin\/dashboard|hod\/dashboard|faculty\/timetable|faculty\/history|faculty\/reports)$/
 type Entry = { promise: Promise<AxiosResponse<unknown>>; expires: number }
 const reads = new Map<string, Entry>()

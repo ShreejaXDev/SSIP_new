@@ -1,6 +1,7 @@
 import { lazy } from 'react'
 
 export const AcademicStructurePage = lazy(() => import('./pages/AcademicStructurePage'))
+export const AdminTimetablePage = lazy(() => import('./pages/AdminTimetablePage'))
 export const ClassroomPage = lazy(() => import('./pages/ClassroomPage'))
 export const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 export const DepartmentTimetablePage = lazy(() => import('./pages/DepartmentTimetablePage'))
@@ -19,6 +20,7 @@ export const StudentsPage = lazy(() => import('./pages/StudentsPage'))
 
 const loaders: Record<string, () => Promise<unknown>> = {
   AcademicStructurePage: () => import('./pages/AcademicStructurePage'),
+  AdminTimetablePage: () => import('./pages/AdminTimetablePage'),
   ClassroomPage: () => import('./pages/ClassroomPage'),
   DashboardPage: () => import('./pages/DashboardPage'),
   DepartmentTimetablePage: () => import('./pages/DepartmentTimetablePage'),
@@ -40,7 +42,7 @@ export function preloadRoute(path: string) {
   const section = parts[1] ?? ''
   let page = ''
   if (parts[0] === 'admin') {
-    page = ({ faculty: 'StaffPage', hods: 'StaffPage', students: 'StudentsPage', 'academic-structure': 'AcademicStructurePage', profile: 'ProfilePage' } as Record<string, string>)[section] ?? 'DashboardPage'
+    page = ({ faculty: 'StaffPage', hods: 'StaffPage', students: 'StudentsPage', 'academic-structure': 'AcademicStructurePage', timetable: 'AdminTimetablePage', profile: 'ProfilePage' } as Record<string, string>)[section] ?? 'DashboardPage'
   } else if (parts[0] === 'faculty' || parts[0] === 'hod') {
     page = ({ timetable: 'FacultyDashboardPage', classroom: 'ClassroomPage', reports: parts[2] ? (parts[3] === 'students' ? 'StudentReportPage' : 'LectureReportPage') : 'ReportsPage', history: 'HistoryPage', 'department-timetable': 'DepartmentTimetablePage', students: 'HodStudentsPage', faculty: 'HodFacultyPage', profile: 'ProfilePage' } as Record<string, string>)[section] ?? (parts[0] === 'hod' ? 'HodDashboardPage' : 'FacultyDashboardPage')
   }

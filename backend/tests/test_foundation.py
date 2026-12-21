@@ -11,7 +11,7 @@ from app.services.lecture_workflow import now_local
 
 
 def auth(client, email, password):
-    role = "hod" if email.startswith("hod") else "faculty" if "faculty" in email or "lecturer" in email else "admin"
+    role = "hod" if email.startswith("hod") else "faculty" if "faculty" in email or "lecturer" in email or email.startswith("mkp-") or email.startswith("sarita") else "admin"
     result = client.post("/api/auth/login", json={"email": email, "password": password, "role": role})
     assert result.status_code == 200
     return {"Authorization": f"Bearer {result.json()['access_token']}"}
@@ -97,13 +97,21 @@ def test_hod_department_dashboard_records_and_timetable_management(client):
     now = now_local()
     start = (now - timedelta(minutes=10)).time().replace(second=0, microsecond=0)
     end = (now + timedelta(minutes=40)).time().replace(second=0, microsecond=0)
-    slot = {"faculty_id": faculty_id, "subject_id": subject_id, "division_id": own_division_id, "academic_year_id": year_id, "day_of_week": now.weekday(), "starts_at": start.isoformat(), "ends_at": end.isoformat()}
-    created = api.post("/api/timetable", headers=headers, json=slot)
+    slot = {"faculty_id": faculty_id, "subject_id": subject_id, "division_id": own_division_id, "academic_year_id": year_id, "day_of_week": now.weekday(), "starts_at": "09:10:00", "ends_at": "10:10:00"}
+    assert api.post("/api/timetable", headers=headers, json=slot).status_code == 403
+    with factory() as db:
+        db.add(User(email="admin-hod-slot@example.com", password_hash=hash_password("admin-hod-slot"), full_name="Admin Slot", role=Role.ADMIN))
+        entry = TimetableEntry(faculty_id=uuid.UUID(faculty_id), subject_id=uuid.UUID(subject_id), division_id=uuid.UUID(own_division_id), academic_year_id=uuid.UUID(year_id), day_of_week=now.weekday(), starts_at=start, ends_at=end, active=True)
+        db.add(entry)
+        db.commit()
+        created_id = str(entry.id)
+    admin_headers = auth(api, "admin-hod-slot@example.com", "admin-hod-slot")
+    created = api.post("/api/timetable", headers=admin_headers, json=slot)
     assert created.status_code == 201, created.text
-    outside = {**slot, "faculty_id": other_faculty_id, "subject_id": other_subject_id, "division_id": other_division_id}
+    outside = {**slot, "faculty_id": other_faculty_id, "subject_id": other_subject_id, "division_id": other_division_id, "day_of_week": 1}
     assert api.post("/api/timetable", headers=headers, json=outside).status_code == 403
     assert api.get("/api/hod/dashboard", headers=auth(api, "department-faculty@example.com", "faculty-password")).status_code == 403
-    lecture = api.post("/api/faculty/lectures", headers=headers, json={"timetable_entry_id": created.json()["id"], "scheduled_date": now.date().isoformat(), "topic": "Department review"})
+    lecture = api.post("/api/faculty/lectures", headers=headers, json={"timetable_entry_id": created_id, "scheduled_date": now.date().isoformat(), "topic": "Department review"})
     assert lecture.status_code == 201, lecture.text
     assert api.get(f"/api/faculty/lectures/{lecture.json()['id']}", headers=headers).status_code == 200
     with factory() as db:
@@ -153,7 +161,7 @@ def test_faculty_timetable_is_scoped_and_conflicts_are_rejected(client):
         ids = (str(faculty.id), str(subject.id), str(division.id), str(year.id))
     headers = auth(api, "faculty@example.com", "faculty-password")
     faculty_id, subject_id, division_id, year_id = ids
-    slot = {"faculty_id": faculty_id, "subject_id": subject_id, "division_id": division_id, "academic_year_id": year_id, "day_of_week": 1, "starts_at": "09:00:00", "ends_at": "10:00:00"}
+    slot = {"faculty_id": faculty_id, "subject_id": subject_id, "division_id": division_id, "academic_year_id": year_id, "day_of_week": 1, "starts_at": "09:10:00", "ends_at": "10:10:00"}
     created = api.post("/api/timetable", headers=auth(api, "faculty@example.com", "faculty-password"), json=slot)
     assert created.status_code == 403  # Faculty cannot edit the timetable.
     admin, factory = client
@@ -164,8 +172,10 @@ def test_faculty_timetable_is_scoped_and_conflicts_are_rejected(client):
     created = api.post("/api/timetable", headers=admin_headers, json=slot)
     assert created.status_code == 201
     assert api.get("/api/timetable", headers=headers).json()[0]["subject_id"] == subject_id
-    overlap = {**slot, "starts_at": "09:30:00", "ends_at": "10:30:00"}
+    overlap = {**slot, "starts_at": "09:10:00", "ends_at": "10:10:00"}
     assert api.post("/api/timetable", headers=admin_headers, json=overlap).status_code == 409
+    invalid = {**slot, "starts_at": "09:00:00", "ends_at": "10:00:00"}
+    assert api.post("/api/timetable", headers=admin_headers, json=invalid).status_code == 422
     entry_id = created.json()["id"]
     assert api.delete(f"/api/timetable/{entry_id}", headers=admin_headers).status_code == 204
     assert api.get("/api/timetable", headers=headers).json() == []
@@ -315,3 +325,58 @@ def test_faculty_live_lecture_attendance_and_report_workflow(client):
     assert detail.status_code == 200
     assert detail.json()["engagement_category"] == "high"
     assert len(detail.json()["observations"]) == 2
+
+
+def test_admin_timetable_conflicts_and_hod_readonly(client):
+    api, factory = client
+    with factory() as db:
+        department = Department(code="CE", name="Computer Engineering")
+        year = AcademicYear(label="2026-27", starts_on=date(2026, 6, 1), ends_on=date(2027, 5, 31), is_current=True)
+        semester = Semester(number=6, name="Semester 6")
+        admin = User(email="admin-tt@example.com", password_hash=hash_password("admin-tt-password"), full_name="Admin TT", role=Role.ADMIN)
+        hod_user = User(email="hod-tt@example.com", password_hash=hash_password("hod-tt-password"), full_name="Nikita M. Bhatt", role=Role.HOD)
+        faculty_user = User(email="mkp-tt@example.com", password_hash=hash_password("mkp-tt-password"), full_name="Martin K Parmar", role=Role.FACULTY)
+        db.add_all([department, year, semester, admin, hod_user, faculty_user])
+        db.flush()
+        hod = HOD(user_id=hod_user.id, department_id=department.id, employee_id="HOD-NMB", abbreviation="NMB")
+        teaching = Faculty(user_id=hod_user.id, department_id=department.id, employee_id="HOD-NMB", abbreviation="NMB")
+        faculty = Faculty(user_id=faculty_user.id, department_id=department.id, employee_id="CE-MKP", abbreviation="MKP")
+        division = Division(department_id=department.id, academic_year_id=year.id, semester_id=semester.id, name="6CE1")
+        other = Division(department_id=department.id, academic_year_id=year.id, semester_id=semester.id, name="6CE2")
+        subject = Subject(department_id=department.id, code="CSUC303", name="Modern Compiler Construction")
+        db.add_all([hod, teaching, faculty, division, other, subject])
+        db.commit()
+        ids = {key: str(value.id) for key, value in {"faculty": faculty, "teaching": teaching, "division": division, "other": other, "subject": subject, "year": year}.items()}
+    admin_headers = auth(api, "admin-tt@example.com", "admin-tt-password")
+    hod_headers = auth(api, "hod-tt@example.com", "hod-tt-password")
+    faculty_headers = auth(api, "mkp-tt@example.com", "mkp-tt-password")
+    slot = {"faculty_id": ids["teaching"], "subject_id": ids["subject"], "division_id": ids["division"], "academic_year_id": ids["year"], "day_of_week": 2, "starts_at": "10:10:00", "ends_at": "11:10:00", "room": "623", "lecture_type": "theory"}
+    created = api.post("/api/timetable", headers=admin_headers, json=slot)
+    assert created.status_code == 201, created.text
+    faculty_conflict = {**slot, "division_id": ids["other"], "room": "624"}
+    assert api.post("/api/timetable", headers=admin_headers, json=faculty_conflict).status_code == 409
+    room_conflict = {**slot, "faculty_id": ids["faculty"], "division_id": ids["other"]}
+    assert api.post("/api/timetable", headers=admin_headers, json=room_conflict).status_code == 409
+    practical = {**slot, "faculty_id": ids["faculty"], "lecture_type": "practical", "batch": "A1", "day_of_week": 1, "starts_at": "09:10:00", "ends_at": "12:10:00", "room": "618"}
+    assert api.post("/api/timetable", headers=admin_headers, json=practical).status_code == 201
+    practical_b = {**practical, "batch": "B1"}
+    assert api.post("/api/timetable", headers=admin_headers, json=practical_b).status_code == 201
+    hod_view = api.get("/api/timetable", headers=hod_headers, params={"division_id": ids["division"]})
+    assert hod_view.status_code == 200 and len(hod_view.json()) >= 1
+    assert api.post("/api/timetable", headers=hod_headers, json=slot).status_code == 403
+    assert api.put(f"/api/timetable/{created.json()['id']}", headers=hod_headers, json=slot).status_code == 403
+    assert api.delete(f"/api/timetable/{created.json()['id']}", headers=hod_headers).status_code == 403
+    own = api.get("/api/faculty/timetable", headers=hod_headers)
+    assert own.status_code == 200
+    assert any(row["subject_code"] == "CSUC303" and row["day_of_week"] == 2 for row in own.json())
+    faculty_view = api.get("/api/timetable", headers=faculty_headers)
+    assert all(row["faculty_id"] == ids["faculty"] for row in faculty_view.json())
+    department_id = api.get("/api/departments", headers=admin_headers).json()[0]["id"]
+    registered = api.post("/api/admin/faculty", headers=admin_headers, json={"full_name": "Sarita S. Thummar", "email": "saritasthummar@charusat.ac.in", "password": "saritasthummar@2026", "employee_id": "CE-SST", "department_id": department_id, "abbreviation": "SST", "designation": "Assistant Professor", "qualification": "M.Tech", "specialization": "Compilers"})
+    assert registered.status_code == 201, registered.text
+    assert "password" not in registered.json()
+    login = api.post("/api/auth/login", json={"email": "saritasthummar@charusat.ac.in", "password": "saritasthummar@2026", "role": "faculty"})
+    assert login.status_code == 200
+    hod_login = api.post("/api/auth/login", json={"email": "hod-tt@example.com", "password": "hod-tt-password", "role": "hod"})
+    assert hod_login.status_code == 200
+

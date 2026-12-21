@@ -1,4 +1,4 @@
-import { AcademicStructurePage, ClassroomPage, DashboardPage, DepartmentTimetablePage, FacultyDashboardPage, HistoryPage, HodDashboardPage, HodFacultyPage, HodStudentsPage, LectureReportPage, ProfilePage, ReportsPage, StaffPage, StudentReportPage, StudentsPage } from './routePages'
+import { AcademicStructurePage, AdminTimetablePage, ClassroomPage, DashboardPage, DepartmentTimetablePage, FacultyDashboardPage, HistoryPage, HodDashboardPage, HodFacultyPage, HodStudentsPage, LectureReportPage, ProfilePage, ReportsPage, StaffPage, StudentReportPage, StudentsPage } from './routePages'
 import { Suspense, type ReactElement } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
@@ -36,6 +36,7 @@ function AdminRoutes() {
         <Route path="hods" element={page(<StaffPage kind="hod" />)} />
         <Route path="students" element={page(<StudentsPage />)} />
         <Route path="academic-structure" element={page(<AcademicStructurePage />)} />
+        <Route path="timetable" element={page(<AdminTimetablePage />)} />
         <Route path="profile" element={page(<ProfilePage />)} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>

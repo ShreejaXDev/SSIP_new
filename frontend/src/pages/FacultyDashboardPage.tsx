@@ -35,6 +35,7 @@ import {
   StatusBadge,
   statusToneFor,
 } from '../components/ui'
+import WeeklyTimetableGrid from '../components/WeeklyTimetableGrid'
 import { useAuth } from '../contexts/AuthContext'
 import { api } from '../services/api'
 import { errorMessage } from '../services/errors'
@@ -50,6 +51,10 @@ export type TimetableItem = {
   ends_at: string
   academic_year: string
   room: string | null
+  lecture_type?: string | null
+  batch?: string | null
+  faculty_abbreviation?: string | null
+  subject_code?: string | null
 }
 
 type FacultyDashboardData = {
@@ -257,6 +262,7 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
                         <p className="mt-0.5 text-xs text-[#64748B]">
                           Division {item.division_name}
                           {item.room ? ` · Room ${item.room}` : ''}
+                          {item.batch ? ` · Batch ${item.batch}` : ''}
                         </p>
                       </div>
                       <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-[#800020]">
@@ -359,6 +365,8 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
             description="Your weekly timetable will appear here once Admin or HOD assigns your classes."
           />
         ) : (
+          <>
+          <WeeklyTimetableGrid entries={items} caption="Assigned lectures" />
           <div className="grid gap-3 overflow-x-auto pb-2 md:grid-cols-2 xl:grid-cols-7">
             {dayNames.map((day, index) => (
               <section key={day} className="min-w-[185px] rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-2.5">
@@ -388,8 +396,9 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
                             </span>
                             {item.room && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">{item.room}</span>}
                           </div>
-                          <span className="mt-1.5 block text-sm font-bold text-[#1E293B]">{item.division_name}</span>
-                          <span className="mt-0.5 block text-xs text-[#475569]">{item.subject_name}</span>
+                          <span className="mt-1.5 block text-sm font-bold text-[#1E293B]">{item.division_name}{item.batch ? ` · ${item.batch}` : ''}</span>
+                          <span className="mt-0.5 block text-xs text-[#475569]">{item.subject_code ? `${item.subject_code} · ` : ''}{item.subject_name}</span>
+                          {item.lecture_type && <span className="mt-0.5 block text-[11px] uppercase tracking-wide text-[#64748B]">{item.lecture_type}</span>}
                         </button>
                       )
                     })
@@ -398,6 +407,7 @@ export default function FacultyDashboardPage({ showGreeting = true }: { showGree
               </section>
             ))}
           </div>
+          </>
         )}
       </section>
     </div>

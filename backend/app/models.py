@@ -19,6 +19,13 @@ class Role(str, enum.Enum):
     HOD = "hod"
 
 
+class LectureType(str, enum.Enum):
+    THEORY = "theory"
+    PRACTICAL = "practical"
+    LABORATORY = "laboratory"
+    OTHER = "other"
+
+
 class LectureStatus(str, enum.Enum):
     SCHEDULED = "scheduled"
     ATTENDANCE_COLLECTION = "attendance_collection"
@@ -89,7 +96,17 @@ class Division(Base):
     name: Mapped[str] = mapped_column(String(40))
     department: Mapped[Department] = relationship(back_populates="divisions")
     students: Mapped[list["Student"]] = relationship(back_populates="division")
+    batches: Mapped[list["Batch"]] = relationship(back_populates="division")
     __table_args__ = (UniqueConstraint("department_id", "academic_year_id", "semester_id", "name", name="uq_division_structure"),)
+
+
+class Batch(Base):
+    __tablename__ = "batches"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    division_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("divisions.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(20))
+    division: Mapped[Division] = relationship(back_populates="batches")
+    __table_args__ = (UniqueConstraint("division_id", "name", name="uq_batch_in_division"),)
 
 
 class Faculty(Base):
@@ -98,6 +115,8 @@ class Faculty(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
     department_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("departments.id", ondelete="RESTRICT"), index=True)
     employee_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    abbreviation: Mapped[str | None] = mapped_column(String(20), index=True)
+    designation: Mapped[str | None] = mapped_column(String(120))
     qualification: Mapped[str | None] = mapped_column(String(120))
     specialization: Mapped[str | None] = mapped_column(String(120))
     experience_years: Mapped[int | None] = mapped_column(Integer)
@@ -119,6 +138,7 @@ class HOD(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
     department_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("departments.id", ondelete="RESTRICT"), index=True)
     employee_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    abbreviation: Mapped[str | None] = mapped_column(String(20), index=True)
     designation: Mapped[str | None] = mapped_column(String(120))
     qualification: Mapped[str | None] = mapped_column(String(120))
     specialization: Mapped[str | None] = mapped_column(String(120))
@@ -201,7 +221,7 @@ class FacultySubjectAssignment(Base):
 class TimetableEntry(Base):
     __tablename__ = "timetable_entries"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
-    faculty_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("faculty.id", ondelete="RESTRICT"), index=True)
+    faculty_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("faculty.id", ondelete="RESTRICT"), index=True)
     subject_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("subjects.id", ondelete="RESTRICT"), index=True)
     division_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("divisions.id", ondelete="RESTRICT"), index=True)
     academic_year_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("academic_years.id", ondelete="RESTRICT"), index=True)
@@ -209,6 +229,10 @@ class TimetableEntry(Base):
     starts_at: Mapped[time] = mapped_column(Time)
     ends_at: Mapped[time] = mapped_column(Time)
     room: Mapped[str | None] = mapped_column(String(80))
+    lecture_type: Mapped[str] = mapped_column(String(24), default=LectureType.THEORY.value, nullable=False)
+    batch: Mapped[str | None] = mapped_column(String(40))
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    notes: Mapped[str | None] = mapped_column(Text)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     __table_args__ = (Index("ix_timetable_day_start", "day_of_week", "starts_at"),)
 

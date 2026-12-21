@@ -30,6 +30,8 @@ type Staff = {
   experience_years: number | null
   is_active: boolean
   designation?: string | null
+  abbreviation?: string | null
+  also_teaches?: boolean
   profile_photo_url?: string | null
   contact_number?: string | null
   address?: string | null
@@ -104,6 +106,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
         row.full_name.toLowerCase().includes(q) ||
         row.email.toLowerCase().includes(q) ||
         row.employee_id.toLowerCase().includes(q) ||
+        (row.abbreviation ?? '').toLowerCase().includes(q) ||
         (row.specialization ?? '').toLowerCase().includes(q)
       )
     })
@@ -133,9 +136,12 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
       'degree',
       'institution',
       'designation',
+      'abbreviation',
     ]) {
       if (!body[key]) body[key] = null
     }
+    body.is_active = values.is_active !== 'inactive'
+    if (!isFaculty) body.also_teaches = values.also_teaches === 'on'
     try {
       await api.post(collection, body)
       form.reset()
@@ -169,6 +175,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
       'degree',
       'institution',
       'designation',
+      'abbreviation',
     ]) {
       if (!body[key]) body[key] = null
     }
@@ -336,7 +343,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
                       </div>
                     )}
                     <div className="min-w-0">
-                      <p className="font-semibold text-[#1E293B]">{row.full_name}</p>
+                      <p className="font-semibold text-[#1E293B]">{row.full_name}{row.abbreviation ? ` · ${row.abbreviation}` : ''}</p>
                       <p className="truncate text-xs text-[#64748B]">{row.email}</p>
                     </div>
                   </div>
@@ -404,6 +411,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
         <form onSubmit={create} className="space-y-4">
           <FormSection title="Account & Role Assignment">
             <Field label="Full name" name="full_name" required maxLength={160} />
+            <Field label="Faculty abbreviation" name="abbreviation" maxLength={20} />
             <Field label="Email" name="email" type="email" required />
             <Field label="Temporary password" name="password" type="password" minLength={12} required />
             <Field label="Employee ID" name="employee_id" required />
@@ -421,7 +429,12 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
 
           <FormSection title="Academic & Professional Details">
             <Field label="Highest qualification" name="qualification" />
-            {!isFaculty && <Field label="Academic designation" name="designation" />}
+            <Field label="Designation" name="designation" />
+            {!isFaculty && (
+              <label className="flex items-center gap-2 text-sm font-medium text-[#334155] sm:col-span-2">
+                <input name="also_teaches" type="checkbox" className="accent-[#800020]" /> Also assign as teaching faculty
+              </label>
+            )}
             <Field label="Specialization" name="specialization" />
             {isFaculty && (
               <>
@@ -438,6 +451,10 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
             <Field label="Gender" name="gender" maxLength={40} />
             <Field label="Profile photo URL" name="profile_photo_url" type="url" className="sm:col-span-2" />
             <Field label="Address" name="address" maxLength={2000} className="sm:col-span-3" />
+            <SelectField label="Account status" name="is_active" defaultValue="active">
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </SelectField>
           </FormSection>
 
           <div className="flex justify-end gap-3 pt-2">
@@ -481,6 +498,8 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
             <div className="grid gap-3 text-sm sm:grid-cols-2">
               {[
                 ['Employee ID', viewTarget.employee_id],
+                ['Abbreviation', viewTarget.abbreviation ?? '—'],
+                ['Designation', viewTarget.designation ?? '—'],
                 ['Department', deptMap.get(viewTarget.department_id) ?? '—'],
                 ['Qualification', viewTarget.qualification ?? '—'],
                 ['Specialization', viewTarget.specialization ?? '—'],
@@ -521,6 +540,7 @@ export default function StaffPage({ kind }: { kind: 'faculty' | 'hod' }) {
           <form onSubmit={(e) => void updateProfile(editTarget, e)} className="space-y-4">
             <FormSection title="Account & Credentials">
               <Field label="Full name" name="full_name" required defaultValue={editTarget.full_name} />
+              <Field label="Faculty abbreviation" name="abbreviation" defaultValue={editTarget.abbreviation ?? ''} />
               <Field label="Email" name="email" type="email" required defaultValue={editTarget.email} />
               <Field label="New password (optional)" name="password" type="password" minLength={12} />
               <Field label="Employee ID" name="employee_id" required defaultValue={editTarget.employee_id} />

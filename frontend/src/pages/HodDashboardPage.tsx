@@ -112,7 +112,7 @@ export default function HodDashboardPage() {
           <>
             <Link to="/hod/department-timetable" className={primaryButton}>
               <CalendarDays className="size-4" />
-              Manage Timetable
+              View Timetable
             </Link>
             <Link to="/hod/faculty" className={secondaryButton}>
               <GraduationCap className="size-4" />

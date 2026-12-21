@@ -6,10 +6,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.dependencies import CurrentUser, Db, require_roles, scoped_department
-from app.models import (AcademicYear, AuditLog, Department, Division, Faculty,
+from app.models import (AcademicYear, AuditLog, Batch, Department, Division, Faculty,
                         AttendanceRecord, FacultySubjectAssignment, HOD, LectureReport,
                         LectureSession, LectureStatus, Role, Semester, Student,
                         StudentFaceConsent, StudentFaceEmbedding, Subject, TimetableEntry, User)
+from app.timetable_slots import is_valid_teaching_range, overlaps_short_break, slot_catalog
 from app.schemas import (AcademicYearCreate, AcademicYearOutput, AttendanceCorrection, DepartmentCreate, DepartmentOutput,
                         DivisionCreate, DivisionOutput, FacultyAssignmentCreate, FacultyAssignmentOutput, LoginInput,
                         FaceConsentInput, FacultyRegister, FacultyUpdate, HODRegister, HODUpdate, SemesterCreate,
@@ -46,21 +47,42 @@ def faculty_payload(profile: Faculty):
     return {"id": profile.id, "user_id": profile.user_id, "full_name": profile.user.full_name,
             "email": profile.user.email, "is_active": profile.user.is_active,
             "department_id": profile.department_id, "employee_id": profile.employee_id,
+            "abbreviation": profile.abbreviation, "designation": profile.designation,
             "qualification": profile.qualification, "degree": profile.degree,
             "specialization": profile.specialization, "institution": profile.institution,
             "experience_years": profile.experience_years, "profile_photo_url": profile.profile_photo_url,
             "contact_number": profile.contact_number, "gender": profile.gender,
-            "date_of_birth": profile.date_of_birth, "address": profile.address}
+            "date_of_birth": profile.date_of_birth, "address": profile.address,
+            "role": profile.user.role.value}
 
 
 def hod_payload(profile: HOD):
+    teaching = profile.user.faculty
     return {"id": profile.id, "user_id": profile.user_id, "full_name": profile.user.full_name,
             "email": profile.user.email, "is_active": profile.user.is_active,
             "department_id": profile.department_id, "employee_id": profile.employee_id,
-            "qualification": profile.qualification, "specialization": profile.specialization,
-            "experience_years": profile.experience_years, "designation": profile.designation,
-            "profile_photo_url": profile.profile_photo_url, "contact_number": profile.contact_number,
-            "gender": profile.gender, "date_of_birth": profile.date_of_birth, "address": profile.address}
+            "abbreviation": profile.abbreviation, "qualification": profile.qualification,
+            "specialization": profile.specialization, "experience_years": profile.experience_years,
+            "designation": profile.designation, "profile_photo_url": profile.profile_photo_url,
+            "contact_number": profile.contact_number, "gender": profile.gender,
+            "date_of_birth": profile.date_of_birth, "address": profile.address,
+            "also_teaches": teaching is not None, "faculty_id": teaching.id if teaching else None}
+
+
+def ensure_teaching_profile(db: Session, user: User, department_id, employee_id: str, abbreviation: str | None, designation: str | None, qualification: str | None, specialization: str | None, contact_number: str | None, profile_photo_url: str | None):
+    profile = db.query(Faculty).filter_by(user_id=user.id).first()
+    if profile:
+        profile.department_id = department_id
+        profile.abbreviation = abbreviation or profile.abbreviation
+        profile.designation = designation or profile.designation
+        return profile
+    profile = Faculty(user_id=user.id, department_id=department_id, employee_id=employee_id,
+                      abbreviation=abbreviation, designation=designation or "Head of Department",
+                      qualification=qualification, specialization=specialization,
+                      contact_number=contact_number, profile_photo_url=profile_photo_url)
+    db.add(profile)
+    db.flush()
+    return profile
 
 
 def student_payload(student: Student, db: Session, latest_consents=None):
@@ -173,10 +195,10 @@ def register_faculty(body: FacultyRegister, db: Db, admin: User = Depends(requir
     if not db.get(Department, body.department_id):
         raise HTTPException(404, "Department not found")
     ensure_staff_credentials_available(db, body.email, body.employee_id)
-    user = User(email=body.email.lower(), password_hash=hash_password(body.password), full_name=body.full_name, role=Role.FACULTY)
+    user = User(email=body.email.lower(), password_hash=hash_password(body.password), full_name=body.full_name, role=Role.FACULTY, is_active=body.is_active)
     db.add(user)
     db.flush()
-    values = body.model_dump(exclude={"email", "password", "full_name"})
+    values = body.model_dump(exclude={"email", "password", "full_name", "is_active"})
     profile = Faculty(user_id=user.id, **values)
     db.add(profile)
     audit(db, admin, "faculty.registered", "faculty", profile.id)
@@ -304,11 +326,13 @@ def register_hod(body: HODRegister, db: Db, admin: User = Depends(require_roles(
     if not db.get(Department, body.department_id):
         raise HTTPException(404, "Department not found")
     ensure_staff_credentials_available(db, body.email, body.employee_id)
-    user = User(email=body.email.lower(), password_hash=hash_password(body.password), full_name=body.full_name, role=Role.HOD)
+    user = User(email=body.email.lower(), password_hash=hash_password(body.password), full_name=body.full_name, role=Role.HOD, is_active=body.is_active)
     db.add(user)
     db.flush()
-    values = body.model_dump(exclude={"email", "password", "full_name"})
+    values = body.model_dump(exclude={"email", "password", "full_name", "is_active", "also_teaches"})
     profile = HOD(user_id=user.id, **values)
+    if body.also_teaches:
+        ensure_teaching_profile(db, user, body.department_id, body.employee_id, body.abbreviation, body.designation, body.qualification, body.specialization, body.contact_number, body.profile_photo_url)
     db.add(profile)
     audit(db, admin, "hod.registered", "hod", profile.id)
     db.commit()
@@ -318,12 +342,12 @@ def register_hod(body: HODRegister, db: Db, admin: User = Depends(require_roles(
 
 @router.get("/admin/hods")
 def list_hods(db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
-    return [hod_payload(row) for row in db.query(HOD).options(joinedload(HOD.user)).join(User).order_by(User.full_name).all()]
+    return [hod_payload(row) for row in db.query(HOD).options(joinedload(HOD.user).joinedload(User.faculty)).join(User).order_by(User.full_name).all()]
 
 
 @router.get("/admin/hods/{hod_id}")
 def get_hod(hod_id: uuid.UUID, db: Db, admin: User = Depends(require_roles(Role.ADMIN))):
-    profile = db.get(HOD, hod_id)
+    profile = db.query(HOD).options(joinedload(HOD.user).joinedload(User.faculty)).filter_by(id=hod_id).first()
     if not profile:
         raise HTTPException(404, "HOD not found")
     return hod_payload(profile)
@@ -334,7 +358,15 @@ def update_hod(hod_id: uuid.UUID, body: HODUpdate, db: Db, admin: User = Depends
     profile = db.get(HOD, hod_id)
     if not profile:
         raise HTTPException(404, "HOD not found")
-    return update_staff_profile(profile, body.model_dump(exclude_unset=True), db, admin)
+    data = body.model_dump(exclude_unset=True)
+    also_teaches = data.pop("also_teaches", None)
+    result = update_staff_profile(profile, data, db, admin)
+    if also_teaches:
+        ensure_teaching_profile(db, profile.user, profile.department_id, profile.employee_id, profile.abbreviation, profile.designation, profile.qualification, profile.specialization, profile.contact_number, profile.profile_photo_url)
+        db.commit()
+        db.refresh(profile)
+        return hod_payload(profile)
+    return result
 
 
 @router.post("/students", response_model=StudentOutput, status_code=201)
@@ -698,71 +730,164 @@ def list_faculty_assignments(db: Db, admin: User = Depends(require_roles(Role.AD
     return query.all()
 
 
+def batch_tokens(value: str | None) -> set[str]:
+    if not value:
+        return set()
+    return {part.strip().upper() for part in value.replace("/", ",").replace("-", ",").split(",") if part.strip()}
+
+
+def batches_overlap(left: str | None, right: str | None) -> bool:
+    left_tokens, right_tokens = batch_tokens(left), batch_tokens(right)
+    if not left_tokens or not right_tokens:
+        return True
+    return bool(left_tokens & right_tokens)
+
+
+def timetable_payload(entry: TimetableEntry, db: Session, cache: dict | None = None) -> dict:
+    cache = cache if cache is not None else {}
+    faculty = None
+    if entry.faculty_id:
+        faculty = cache.setdefault("faculty", {}).get(entry.faculty_id)
+        if faculty is None:
+            faculty = db.get(Faculty, entry.faculty_id)
+            cache["faculty"][entry.faculty_id] = faculty
+    faculty_user = faculty.user if faculty else None
+    subject = cache.setdefault("subject", {}).get(entry.subject_id)
+    if subject is None:
+        subject = db.get(Subject, entry.subject_id)
+        cache["subject"][entry.subject_id] = subject
+    division = cache.setdefault("division", {}).get(entry.division_id)
+    if division is None:
+        division = db.get(Division, entry.division_id)
+        cache["division"][entry.division_id] = division
+    year = cache.setdefault("year", {}).get(entry.academic_year_id)
+    if year is None:
+        year = db.get(AcademicYear, entry.academic_year_id)
+        cache["year"][entry.academic_year_id] = year
+    semester = None
+    if division:
+        semester = cache.setdefault("semester", {}).get(division.semester_id)
+        if semester is None:
+            semester = db.get(Semester, division.semester_id)
+            cache["semester"][division.semester_id] = semester
+    return {
+        "id": entry.id, "faculty_id": entry.faculty_id, "subject_id": entry.subject_id,
+        "division_id": entry.division_id, "academic_year_id": entry.academic_year_id,
+        "day_of_week": entry.day_of_week, "starts_at": entry.starts_at, "ends_at": entry.ends_at,
+        "room": entry.room, "lecture_type": entry.lecture_type, "batch": entry.batch,
+        "effective_from": entry.effective_from, "notes": entry.notes,
+        "faculty_name": faculty_user.full_name if faculty_user else None,
+        "faculty_abbreviation": faculty.abbreviation if faculty else None,
+        "subject_code": subject.code if subject else None, "subject_name": subject.name if subject else None,
+        "division_name": division.name if division else None, "academic_year": year.label if year else None,
+        "semester_id": division.semester_id if division else None,
+        "semester_number": semester.number if semester else None,
+    }
+
+
+def ensure_faculty_assignment(db: Session, faculty_id, subject_id, division_id, academic_year_id):
+    assigned = db.query(FacultySubjectAssignment).filter_by(
+        faculty_id=faculty_id, subject_id=subject_id, division_id=division_id, academic_year_id=academic_year_id).first()
+    if not assigned:
+        db.add(FacultySubjectAssignment(faculty_id=faculty_id, subject_id=subject_id, division_id=division_id, academic_year_id=academic_year_id))
+        db.flush()
+
+
+@router.get("/timetable/slots")
+def list_timetable_slots(user: CurrentUser):
+    return slot_catalog()
+
+
+@router.get("/batches")
+def list_batches(db: Db, user: CurrentUser, division_id: uuid.UUID | None = None):
+    query = db.query(Batch).join(Division)
+    department_id = scoped_department(user, db)
+    if department_id:
+        query = query.filter(Division.department_id == department_id)
+    if division_id:
+        query = query.filter(Batch.division_id == division_id)
+    return [{"id": row.id, "division_id": row.division_id, "name": row.name} for row in query.order_by(Batch.name).all()]
+
+
 @router.post("/timetable", response_model=TimetableOutput, status_code=201)
-def create_timetable_entry(body: TimetableCreate, db: Db, actor: User = Depends(require_roles(Role.ADMIN, Role.HOD))):
+def create_timetable_entry(body: TimetableCreate, db: Db, actor: User = Depends(require_roles(Role.ADMIN))):
     division = db.get(Division, body.division_id)
-    faculty = db.get(Faculty, body.faculty_id)
+    faculty = db.get(Faculty, body.faculty_id) if body.faculty_id else None
     subject = db.get(Subject, body.subject_id)
-    if not division or not faculty or not subject:
+    if not division or not subject or (body.faculty_id and not faculty):
         raise HTTPException(404, "Faculty, subject or division not found")
-    department_id = scoped_department(actor, db) if actor.role == Role.HOD else None
-    if department_id and (division.department_id != department_id or faculty.department_id != department_id or subject.department_id != department_id):
-        raise HTTPException(403, "HOD may only manage timetable entries in their department")
+    if body.lecture_type != "other" and not faculty:
+        raise HTTPException(422, "A faculty member is required for this lecture type")
     validate_timetable_slot(body, db)
-    item = TimetableEntry(**body.model_dump())
+    if faculty:
+        ensure_faculty_assignment(db, faculty.id, subject.id, division.id, body.academic_year_id)
+    values = body.model_dump(exclude={"semester_id"})
+    item = TimetableEntry(**values)
     db.add(item)
     db.flush()
     audit(db, actor, "timetable_entry.created", "timetable_entry", item.id)
     db.commit()
     db.refresh(item)
-    return item
+    return timetable_payload(item, db)
 
 
 def validate_timetable_slot(body: TimetableCreate, db: Session, exclude_id: uuid.UUID | None = None):
     if body.ends_at <= body.starts_at:
         raise HTTPException(422, "Lecture end time must follow start time")
-    assigned = db.query(FacultySubjectAssignment).filter_by(faculty_id=body.faculty_id, subject_id=body.subject_id, division_id=body.division_id, academic_year_id=body.academic_year_id).first()
-    if not assigned:
-        raise HTTPException(422, "Faculty is not assigned to this subject and division")
-    query = db.query(TimetableEntry).filter(TimetableEntry.active.is_(True), TimetableEntry.day_of_week == body.day_of_week, TimetableEntry.academic_year_id == body.academic_year_id, or_(TimetableEntry.division_id == body.division_id, TimetableEntry.faculty_id == body.faculty_id), TimetableEntry.starts_at < body.ends_at, TimetableEntry.ends_at > body.starts_at)
+    if overlaps_short_break(body.starts_at, body.ends_at):
+        raise HTTPException(422, "Short break cannot be assigned as a lecture")
+    if not is_valid_teaching_range(body.starts_at, body.ends_at, body.lecture_type):
+        raise HTTPException(422, "Time range must match an official teaching slot or laboratory block")
+    division = db.get(Division, body.division_id)
+    if body.semester_id and division and division.semester_id != body.semester_id:
+        raise HTTPException(422, "Selected semester does not match the division")
+    if body.faculty_id:
+        faculty = db.get(Faculty, body.faculty_id)
+        subject = db.get(Subject, body.subject_id)
+        if faculty and subject and division and len({faculty.department_id, subject.department_id, division.department_id}) > 1:
+            raise HTTPException(422, "Faculty, subject and division must belong to one department")
+    query = db.query(TimetableEntry).filter(TimetableEntry.active.is_(True), TimetableEntry.day_of_week == body.day_of_week, TimetableEntry.academic_year_id == body.academic_year_id, TimetableEntry.starts_at < body.ends_at, TimetableEntry.ends_at > body.starts_at)
     if exclude_id:
         query = query.filter(TimetableEntry.id != exclude_id)
-    if query.first():
-        raise HTTPException(409, "Faculty or division has an overlapping lecture")
+    for other in query.all():
+        practical_pair = body.lecture_type in {"practical", "laboratory"} and other.lecture_type in {"practical", "laboratory"}
+        distinct_batches = practical_pair and not batches_overlap(body.batch, other.batch)
+        if body.faculty_id and other.faculty_id == body.faculty_id and not (distinct_batches and other.subject_id == body.subject_id):
+            raise HTTPException(409, "Faculty member already has a lecture at this time")
+        if other.division_id == body.division_id and not distinct_batches:
+            raise HTTPException(409, "Division already has an overlapping lecture")
+        if body.room and other.room and body.room.strip().lower() == other.room.strip().lower() and not distinct_batches:
+            raise HTTPException(409, "Classroom already has an overlapping booking")
 
 
 @router.put("/timetable/{entry_id}", response_model=TimetableOutput)
-def update_timetable_entry(entry_id: uuid.UUID, body: TimetableCreate, db: Db, actor: User = Depends(require_roles(Role.ADMIN, Role.HOD))):
+def update_timetable_entry(entry_id: uuid.UUID, body: TimetableCreate, db: Db, actor: User = Depends(require_roles(Role.ADMIN))):
     item = db.get(TimetableEntry, entry_id)
     if not item or not item.active:
         raise HTTPException(404, "Timetable entry not found")
     division = db.get(Division, body.division_id)
-    faculty = db.get(Faculty, body.faculty_id)
+    faculty = db.get(Faculty, body.faculty_id) if body.faculty_id else None
     subject = db.get(Subject, body.subject_id)
-    if not division or not faculty or not subject:
+    if not division or not subject or (body.faculty_id and not faculty):
         raise HTTPException(404, "Faculty, subject or division not found")
-    department_id = scoped_department(actor, db) if actor.role == Role.HOD else None
-    if department_id and (division.department_id != department_id or faculty.department_id != department_id or subject.department_id != department_id):
-        raise HTTPException(403, "HOD may only manage timetable entries in their department")
+    if body.lecture_type != "other" and not faculty:
+        raise HTTPException(422, "A faculty member is required for this lecture type")
     validate_timetable_slot(body, db, exclude_id=item.id)
-    for key, value in body.model_dump().items():
+    if faculty:
+        ensure_faculty_assignment(db, faculty.id, subject.id, division.id, body.academic_year_id)
+    for key, value in body.model_dump(exclude={"semester_id"}).items():
         setattr(item, key, value)
     audit(db, actor, "timetable_entry.updated", "timetable_entry", item.id)
     db.commit()
     db.refresh(item)
-    return item
+    return timetable_payload(item, db)
 
 
 @router.delete("/timetable/{entry_id}", status_code=204)
-def delete_timetable_entry(entry_id: uuid.UUID, db: Db, actor: User = Depends(require_roles(Role.ADMIN, Role.HOD))):
+def delete_timetable_entry(entry_id: uuid.UUID, db: Db, actor: User = Depends(require_roles(Role.ADMIN))):
     item = db.get(TimetableEntry, entry_id)
     if not item or not item.active:
         raise HTTPException(404, "Timetable entry not found")
-    if actor.role == Role.HOD:
-        department_id = scoped_department(actor, db)
-        division = db.get(Division, item.division_id)
-        if not division or division.department_id != department_id:
-            raise HTTPException(403, "HOD may only manage timetable entries in their department")
     item.active = False
     audit(db, actor, "timetable_entry.deactivated", "timetable_entry", item.id)
     db.commit()
@@ -785,7 +910,8 @@ def list_timetable(db: Db, user: CurrentUser, division_id: uuid.UUID | None = No
         query = query.filter(TimetableEntry.academic_year_id == academic_year_id)
     if day_of_week is not None:
         query = query.filter(TimetableEntry.day_of_week == day_of_week)
-    return query.order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
+    cache: dict = {}
+    return [timetable_payload(entry, db, cache) for entry in query.order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()]
 
 
 @router.get("/faculty/dashboard")
@@ -808,9 +934,13 @@ def get_faculty_dashboard(db: Db, user: CurrentUser):
         profile = faculty_profile(db, user)
         session_query = session_query.filter(LectureSession.faculty_id == profile.id)
     else:
-        dept_id = scoped_department(user, db)
-        dept_divs = select(Division.id).where(Division.department_id == dept_id)
-        session_query = session_query.filter(LectureSession.division_id.in_(dept_divs))
+        teaching = db.query(Faculty).filter_by(user_id=user.id).first()
+        if teaching:
+            session_query = session_query.filter(LectureSession.faculty_id == teaching.id)
+        else:
+            dept_id = scoped_department(user, db)
+            dept_divs = select(Division.id).where(Division.department_id == dept_id)
+            session_query = session_query.filter(LectureSession.division_id.in_(dept_divs))
 
     completed_sessions = (
         session_query.filter(LectureSession.status.in_([LectureStatus.COMPLETED, LectureStatus.REPORT_GENERATED]))

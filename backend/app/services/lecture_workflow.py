@@ -31,7 +31,7 @@ def as_classroom_time(value: datetime) -> datetime:
 
 
 def faculty_profile(db: Session, user: User) -> Faculty:
-    if user.role.value != "faculty":
+    if user.role not in (Role.FACULTY, Role.HOD):
         raise HTTPException(403, "Faculty role required")
     profile = db.query(Faculty).filter_by(user_id=user.id).first()
     if not profile:
@@ -59,31 +59,43 @@ def can_access_timetable_entry(db: Session, user: User, entry: TimetableEntry) -
         profile = db.query(Faculty).filter_by(user_id=user.id).first()
         return bool(profile and entry.faculty_id == profile.id)
     if user.role == Role.HOD:
+        profile = db.query(Faculty).filter_by(user_id=user.id).first()
+        if profile and entry.faculty_id == profile.id:
+            return True
         division = db.get(Division, entry.division_id)
         return bool(division and division.department_id == scoped_department(user, db))
     return False
 
 
 def faculty_timetable(db: Session, user: User) -> list[dict]:
-    query = db.query(TimetableEntry, Subject, Division, AcademicYear, Faculty, User).join(Subject, Subject.id == TimetableEntry.subject_id).join(Division, Division.id == TimetableEntry.division_id).join(AcademicYear, AcademicYear.id == TimetableEntry.academic_year_id).join(Faculty, Faculty.id == TimetableEntry.faculty_id).join(User, User.id == Faculty.user_id).filter(TimetableEntry.active.is_(True))
+    query = db.query(TimetableEntry, Subject, Division, AcademicYear).join(Subject, Subject.id == TimetableEntry.subject_id).join(Division, Division.id == TimetableEntry.division_id).join(AcademicYear, AcademicYear.id == TimetableEntry.academic_year_id).filter(TimetableEntry.active.is_(True))
     if user.role == Role.FACULTY:
         faculty = faculty_profile(db, user)
         query = query.filter(TimetableEntry.faculty_id == faculty.id)
     elif user.role == Role.HOD:
-        query = query.filter(Division.department_id == scoped_department(user, db))
+        faculty = db.query(Faculty).filter_by(user_id=user.id).first()
+        if faculty:
+            query = query.filter(TimetableEntry.faculty_id == faculty.id)
+        else:
+            query = query.filter(Division.department_id == scoped_department(user, db))
     else:
         raise HTTPException(403, "Faculty or HOD role required")
     rows = query.order_by(TimetableEntry.day_of_week, TimetableEntry.starts_at).all()
     now = now_local()
     result = []
-    for entry, subject, division, year, faculty, faculty_user in rows:
-        result.append({"id": entry.id, "faculty_id": faculty.id, "faculty_name": faculty_user.full_name,
-                       "subject_id": subject.id, "subject_name": subject.name,
+    for entry, subject, division, year in rows:
+        faculty = db.get(Faculty, entry.faculty_id) if entry.faculty_id else None
+        faculty_user = db.get(User, faculty.user_id) if faculty else None
+        result.append({"id": entry.id, "faculty_id": faculty.id if faculty else None,
+                       "faculty_name": faculty_user.full_name if faculty_user else None,
+                       "faculty_abbreviation": faculty.abbreviation if faculty else None,
+                       "subject_id": subject.id, "subject_name": subject.name, "subject_code": subject.code,
                        "division_id": division.id, "division_name": division.name,
                        "academic_year_id": year.id, "academic_year": year.label,
                        "semester_id": division.semester_id, "day_of_week": entry.day_of_week,
                        "starts_at": entry.starts_at, "ends_at": entry.ends_at,
-                       "room": entry.room, "is_today": entry.day_of_week == now.weekday()})
+                       "room": entry.room, "lecture_type": entry.lecture_type, "batch": entry.batch,
+                       "notes": entry.notes, "is_today": entry.day_of_week == now.weekday()})
     return result
 
 
@@ -92,6 +104,8 @@ def start_lecture(db: Session, user: User, timetable_entry_id: uuid.UUID, schedu
     authorized = can_access_timetable_entry(db, user, entry) if entry else False
     if not entry or not entry.active or not authorized:
         raise HTTPException(404, "Assigned timetable entry not found")
+    if not entry.faculty_id:
+        raise HTTPException(409, "This timetable activity has no assigned faculty member")
     now = now_local()
     if scheduled_date != now.date() or scheduled_date.weekday() != entry.day_of_week:
         raise HTTPException(409, "This lecture is not scheduled for today")

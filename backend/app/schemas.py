@@ -56,6 +56,9 @@ class FacultyRegister(BaseModel):
     password: str = Field(min_length=12, max_length=128)
     employee_id: str = Field(min_length=1, max_length=40)
     department_id: uuid.UUID
+    abbreviation: str | None = Field(default=None, max_length=20)
+    designation: str | None = Field(default=None, max_length=120)
+    is_active: bool = True
     contact_number: str | None = Field(default=None, max_length=40)
     gender: str | None = Field(default=None, max_length=40)
     date_of_birth: date | None = None
@@ -74,6 +77,9 @@ class HODRegister(BaseModel):
     password: str = Field(min_length=12, max_length=128)
     employee_id: str = Field(min_length=1, max_length=40)
     department_id: uuid.UUID
+    abbreviation: str | None = Field(default=None, max_length=20)
+    also_teaches: bool = False
+    is_active: bool = True
     contact_number: str | None = Field(default=None, max_length=40)
     gender: str | None = Field(default=None, max_length=40)
     date_of_birth: date | None = None
@@ -92,6 +98,8 @@ class FacultyUpdate(BaseModel):
     is_active: bool | None = None
     employee_id: str | None = Field(default=None, max_length=40)
     department_id: uuid.UUID | None = None
+    abbreviation: str | None = Field(default=None, max_length=20)
+    designation: str | None = Field(default=None, max_length=120)
     qualification: str | None = Field(default=None, max_length=120)
     degree: str | None = Field(default=None, max_length=120)
     specialization: str | None = Field(default=None, max_length=120)
@@ -111,6 +119,8 @@ class HODUpdate(BaseModel):
     is_active: bool | None = None
     employee_id: str | None = Field(default=None, max_length=40)
     department_id: uuid.UUID | None = None
+    abbreviation: str | None = Field(default=None, max_length=20)
+    also_teaches: bool | None = None
     qualification: str | None = Field(default=None, max_length=120)
     specialization: str | None = Field(default=None, max_length=120)
     experience_years: int | None = Field(default=None, ge=0, le=80)
@@ -251,7 +261,7 @@ class SubjectCreate(BaseModel):
 
 
 class TimetableCreate(BaseModel):
-    faculty_id: uuid.UUID
+    faculty_id: uuid.UUID | None = None
     subject_id: uuid.UUID
     division_id: uuid.UUID
     academic_year_id: uuid.UUID
@@ -259,6 +269,11 @@ class TimetableCreate(BaseModel):
     starts_at: time
     ends_at: time
     room: str | None = Field(default=None, max_length=80)
+    lecture_type: str = Field(default="theory", pattern="^(theory|practical|laboratory|other)$")
+    batch: str | None = Field(default=None, max_length=40)
+    effective_from: date | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    semester_id: uuid.UUID | None = None
 
 
 class FacultyAssignmentCreate(BaseModel):
@@ -278,7 +293,7 @@ class FacultyAssignmentOutput(ORMModel):
 
 class TimetableOutput(ORMModel):
     id: uuid.UUID
-    faculty_id: uuid.UUID
+    faculty_id: uuid.UUID | None
     subject_id: uuid.UUID
     division_id: uuid.UUID
     academic_year_id: uuid.UUID
@@ -286,6 +301,18 @@ class TimetableOutput(ORMModel):
     starts_at: time
     ends_at: time
     room: str | None
+    lecture_type: str = "theory"
+    batch: str | None = None
+    effective_from: date | None = None
+    notes: str | None = None
+    faculty_name: str | None = None
+    faculty_abbreviation: str | None = None
+    subject_code: str | None = None
+    subject_name: str | None = None
+    division_name: str | None = None
+    academic_year: str | None = None
+    semester_id: uuid.UUID | None = None
+    semester_number: int | None = None
 
 
 class LectureStartInput(BaseModel):
