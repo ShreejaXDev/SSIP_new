@@ -326,7 +326,7 @@ export default function ClassroomPage() {
     const today = localDateString()
     api
       .get<{
-        session: LectureSession
+        session: LectureSession | null
         attendance: Attendance | null
         testing_summary?: TestingSummary | null
       }>(`/faculty/timetable/${entry.id}/session`, {
@@ -953,6 +953,15 @@ export default function ClassroomPage() {
                       )}
                     </div>
 
+                    {lastAnalysis?.enrolled_gallery_size === 0 && (
+                      <div className="mt-3">
+                        <Notice tone="error">
+                          No eligible face enrollments are available in {entry.division_name}. Ask an Admin to
+                          verify the students’ division, active face enrollment and current consent. Then scan again.
+                        </Notice>
+                      </div>
+                    )}
+
                     <div className="relative mt-4 overflow-hidden rounded-xl bg-slate-900">
                       {cameraActive ? (
                         <>
@@ -1242,14 +1251,8 @@ export default function ClassroomPage() {
                   <Card>
                     <h2 className="text-base font-bold text-[#1E293B]">Engagement Monitoring Phase</h2>
                     <p className="mt-2 text-sm leading-6 text-[#64748B]">
-                      After attendance is finalized, the session enters the engagement phase. When no AI observations
-                      are recorded, the generated report honestly marks engagement as insufficient evidence.
+                      Activity analysis is unavailable. The report will show insufficient evidence when no validated observations are recorded.
                     </p>
-                    {session.status === 'engagement_monitoring' && (
-                      <div className="mt-4">
-                        <Notice>Engagement pipeline not active — no observations recorded yet.</Notice>
-                      </div>
-                    )}
                   </Card>
 
                   <Card>

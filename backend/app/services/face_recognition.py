@@ -599,7 +599,7 @@ def load_division_gallery(
     identities: dict[uuid.UUID, dict] = {}
     for student, emb, division, department, batch in rows:
         consent = latest_consents.get(student.id)
-        if consent is not None and not consent.consent_given:
+        if consent is None or not consent.consent_given:
             continue
         try:
             vec = unseal_embedding(student.id, emb.encrypted_embedding)

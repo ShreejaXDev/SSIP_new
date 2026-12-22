@@ -1,4 +1,4 @@
-import { AcademicStructurePage, AdminTimetablePage, ClassroomPage, DashboardPage, DepartmentTimetablePage, FacultyDashboardPage, HistoryPage, HodDashboardPage, HodFacultyPage, HodStudentsPage, LectureReportPage, ProfilePage, ReportsPage, StaffPage, StudentReportPage, StudentsPage } from './routePages'
+import { AcademicStructurePage, AdminTimetablePage, ClassroomPage, DashboardPage, DepartmentTimetablePage, FacultyDashboardPage, HistoryPage, HodDashboardPage, HodFacultyPage, HodStudentsPage, LectureReportPage, ProfilePage, ReportsPage, StaffPage, StudentReportPage, StudentsPage, TestingReportPage } from './routePages'
 import { Suspense, type ReactElement } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppShellSkeleton, DashboardSkeleton } from './components/ui'
@@ -63,6 +63,7 @@ function FacultyRoutes() {
         <Route path="reports/:sessionId" element={page(<LectureReportPage />)} />
         <Route path="reports/:sessionId/students/:studentId" element={page(<StudentReportPage />)} />
         <Route path="history" element={page(<HistoryPage />)} />
+        <Route path="history/testing/:sessionId" element={page(<TestingReportPage />)} />
         <Route path="profile" element={page(<ProfilePage />)} />
         <Route path="*" element={<Navigate to="/faculty" replace />} />
       </Route>
@@ -94,6 +95,7 @@ function HodRoutes() {
         <Route path="reports/:sessionId" element={page(<LectureReportPage />)} />
         <Route path="reports/:sessionId/students/:studentId" element={page(<StudentReportPage />)} />
         <Route path="history" element={page(<HistoryPage />)} />
+        <Route path="history/testing/:sessionId" element={page(<TestingReportPage />)} />
         <Route path="department-timetable" element={page(<DepartmentTimetablePage />)} />
         <Route path="students" element={page(<HodStudentsPage />)} />
         <Route path="faculty" element={page(<HodFacultyPage />)} />

@@ -7,7 +7,6 @@ import {
   DataTable,
   EmptyState,
   FilterPanel,
-  Modal,
   PageHeader,
   Pagination,
   SearchBar,
@@ -89,24 +88,6 @@ type TestingSessionSummary = {
   }
 }
 
-type TestingSessionDetail = {
-  session: {
-    id: string
-    subject_code?: string | null
-    subject_name: string
-    division_name: string
-    batch?: string | null
-    faculty_name?: string | null
-    started_at: string | null
-    ended_at: string | null
-    duration_seconds?: number
-    status: string
-    session_type: string
-    topic: string | null
-  }
-  testing_summary: TestingSessionSummary
-}
-
 type AcademicYear = { id: string; label: string }
 
 function formatDuration(totalSeconds: number) {
@@ -136,7 +117,6 @@ export default function HistoryPage() {
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [page, setPage] = useState(1)
-  const [selectedTestingId, setSelectedTestingId] = useState<string | null>(null)
 
   const navigate = useNavigate()
   const { user } = useAuth()
@@ -172,12 +152,6 @@ export default function HistoryPage() {
     queryFn: () => fetchGet<TestingSessionSummary[]>('/faculty/testing-sessions'),
     staleTime: SUMMARY_STALE_MS,
   })
-  const testingDetailQ = useQuery({
-    queryKey: queryKeys.testingSessionDetail(selectedTestingId ?? ''),
-    queryFn: () => fetchGet<TestingSessionDetail>(`/faculty/testing-sessions/${selectedTestingId}`),
-    enabled: !!selectedTestingId,
-  })
-
   const records = historyQ.data ?? []
   const testingSessions = testingQ.data ?? []
   const timetable = timetableQ.data ?? []
@@ -233,8 +207,6 @@ export default function HistoryPage() {
   const currentPage = Math.min(page, totalPages)
   const paginatedOfficial = filteredOfficial.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
   const paginatedTesting = filteredTesting.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
-
-  const detailSummary = testingDetailQ.data?.testing_summary
 
   return (
     <div className="space-y-6">
@@ -422,7 +394,7 @@ export default function HistoryPage() {
                       <button
                         type="button"
                         className={secondaryButton}
-                        onClick={() => setSelectedTestingId(item.id)}
+                        onClick={() => navigate(`${base}/history/testing/${item.id}`)}
                       >
                         Review Results
                       </button>
@@ -520,103 +492,7 @@ export default function HistoryPage() {
         </Card>
       )}
 
-      <Modal
-        open={!!selectedTestingId}
-        onClose={() => setSelectedTestingId(null)}
-        title={
-          detailSummary
-            ? `${detailSummary.subject_code ? `${detailSummary.subject_code} · ` : ''}${detailSummary.subject_name}`
-            : 'Testing Session Results'
-        }
-        subtitle={
-          detailSummary
-            ? `Div ${detailSummary.division_name}${detailSummary.batch ? ` · Batch ${detailSummary.batch}` : ''} · Isolated Testing Session`
-            : 'Loading testing details…'
-        }
-        maxWidth="max-w-3xl"
-      >
-        {testingDetailQ.isPending ? (
-          <p className="text-sm text-[#64748B]">Loading testing session analysis…</p>
-        ) : testingDetailQ.error ? (
-          <Notice tone="error">{errorMessage(testingDetailQ.error)}</Notice>
-        ) : (
-          detailSummary && (
-            <div className="space-y-5">
-              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
-                This record is stored strictly as a <strong>Testing Session</strong>. Official attendance records and
-                academic reports were not modified.
-              </div>
 
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Actual Duration</p>
-                  <p className="mt-1 text-base font-bold text-[#1E293B]">
-                    {formatDuration(detailSummary.duration_seconds)}
-                  </p>
-                  <p className="text-[11px] text-[#64748B]">
-                    {formatTime(detailSummary.started_at)} → {formatTime(detailSummary.ended_at)}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Recognized Students</p>
-                  <p className="mt-1 text-base font-bold text-emerald-700">
-                    {detailSummary.recognized_students_count} / {detailSummary.enrolled_students_count}
-                  </p>
-                  <p className="text-[11px] text-[#64748B]">{detailSummary.total_events} total observation events</p>
-                </div>
-                <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Unmatched Faces</p>
-                  <p className="mt-1 text-base font-bold text-rose-700">
-                    {detailSummary.unknown_faces_count} unknown
-                  </p>
-                  <p className="text-[11px] text-[#64748B]">{detailSummary.uncertain_faces_count} uncertain matches</p>
-                </div>
-                <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Engagement Output</p>
-                  <p className="mt-1 text-sm font-bold text-[#1E293B] capitalize">
-                    {detailSummary.engagement_status.category.replaceAll('_', ' ')}
-                  </p>
-                  <p className="text-[11px] text-[#64748B]">{detailSummary.engagement_status.message}</p>
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-sm font-bold text-[#1E293B]">Identified Students</h3>
-                {detailSummary.recognized_students.length === 0 ? (
-                  <p className="mt-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAF9F6] p-4 text-xs text-[#64748B]">
-                    No enrolled students were positively matched during this testing session.
-                  </p>
-                ) : (
-                  <div className="mt-2 space-y-2">
-                    {detailSummary.recognized_students.map((student) => (
-                      <div
-                        key={student.student_id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3.5 py-2.5 text-xs"
-                      >
-                        <div>
-                          <p className="text-sm font-semibold text-[#1E293B]">{student.full_name}</p>
-                          <p className="text-[#64748B]">
-                            {student.enrollment_number} · Div {student.division_name}
-                            {student.batch_name ? ` · Batch ${student.batch_name}` : ''}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {student.best_confidence != null && (
-                            <StatusBadge tone="green">{Math.round(student.best_confidence * 100)}% peak</StatusBadge>
-                          )}
-                          <span className="rounded-lg border border-[#E2E8F0] bg-white px-2 py-0.5 font-medium text-[#334155]">
-                            {student.detections}× detected
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )
-        )}
-      </Modal>
     </div>
   )
 }

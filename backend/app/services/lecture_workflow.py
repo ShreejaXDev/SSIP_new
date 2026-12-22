@@ -487,6 +487,8 @@ def engagement_model_status() -> dict:
 
 
 def testing_session_summary(db: Session, session: LectureSession) -> dict:
+    subject = db.get(Subject, session.subject_id)
+    timetable_entry = db.get(TimetableEntry, session.timetable_entry_id) if session.timetable_entry_id else None
     events = (
         db.query(TestingRecognitionEvent)
         .filter(TestingRecognitionEvent.lecture_session_id == session.id)
@@ -564,13 +566,70 @@ def testing_session_summary(db: Session, session: LectureSession) -> dict:
     return {
         "session_id": str(session.id),
         "session_type": session.session_type,
+        "subject_name": subject.name if subject else "",
+        "subject_code": subject.code if subject else None,
+        "division_name": division.name if division else "",
+        "batch": timetable_entry.batch if timetable_entry else None,
+        "started_at": session.started_at,
+        "ended_at": session.ended_at,
+        "duration_seconds": max(0, int(((as_aware(session.ended_at) if session.ended_at else datetime.now(timezone.utc))
+                                       - as_aware(session.started_at)).total_seconds())) if session.started_at else 0,
+        "enrolled_students_count": db.query(Student).filter(Student.division_id == session.division_id,
+                                                             Student.is_active.is_(True)).count(),
         "recognized_students_count": len(recognized_map),
         "recognized_students": list(recognized_map.values()),
         "unknown_faces_count": unknown_faces_count,
         "uncertain_faces_count": uncertain_faces_count,
         "total_events": len(events),
         "engagement": engagement_model_status(),
+        "engagement_status": engagement_model_status(),
         "recent_events": recent_events,
+    }
+
+
+def testing_session_report(db: Session, session: LectureSession) -> dict:
+    """Summarize recorded testing evidence without creating official records."""
+    summary = testing_session_summary(db, session)
+    events = db.query(TestingRecognitionEvent).filter_by(lecture_session_id=session.id).all()
+    start = as_aware(session.started_at) if session.started_at else None
+    by_student = defaultdict(list)
+    buckets = defaultdict(lambda: {"matched": 0, "unknown": 0, "uncertain": 0,
+                                   "engagement": {"high": 0, "moderate": 0, "low": 0, "insufficient_evidence": 0}})
+    for event in events:
+        if event.status == "matched" and event.student_id:
+            by_student[event.student_id].append(event)
+        if start:
+            minute = max(0, int((as_aware(event.observed_at) - start).total_seconds() // 300) * 5)
+            key = "matched" if event.status == "matched" else "unknown" if event.status == "unknown" else "uncertain"
+            buckets[minute][key] += 1
+            if key == "matched" and event.student_id:
+                category = (event.engagement_category if event.engagement_category in ("high", "moderate", "low")
+                            and event.engagement_confidence is not None else "insufficient_evidence")
+                buckets[minute]["engagement"][category] += 1
+
+    distribution = {"high": 0, "moderate": 0, "low": 0, "insufficient_evidence": 0}
+    student_engagement = {}
+    for student_id, rows in by_student.items():
+        evidence = [row for row in rows if row.engagement_category in ("high", "moderate", "low")
+                    and row.engagement_confidence is not None]
+        if evidence:
+            counts = {category: sum(row.engagement_category == category for row in evidence)
+                      for category in ("high", "moderate", "low")}
+            winners = [category for category, count in counts.items() if count == max(counts.values())]
+            category = winners[0] if len(winners) == 1 else "insufficient_evidence"
+        else:
+            category = "insufficient_evidence"
+        distribution[category] += 1
+        student_engagement[str(student_id)] = {
+            "category": category,
+            "evidence_count": len(evidence),
+            "average_confidence": round(mean(row.engagement_confidence for row in evidence), 4) if evidence else None,
+        }
+    return {
+        **summary,
+        "student_engagement": student_engagement,
+        "engagement_distribution": distribution,
+        "timeline": [{"minute": minute, **counts} for minute, counts in sorted(buckets.items())],
     }
 
 

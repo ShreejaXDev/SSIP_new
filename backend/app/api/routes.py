@@ -39,7 +39,7 @@ from app.services.lecture_workflow import (CLASSROOM_TZ, TERMINAL_SESSION_STATUS
                                            stop_testing_session, student_engagement_payload,
                                            can_access_timetable_entry,
                                            save_vision_observations, finalize_engagement,
-                                           testing_session_summary)
+                                           testing_session_summary, testing_session_report)
 
 router = APIRouter(prefix="/api")
 
@@ -1442,7 +1442,7 @@ def get_timetable_session(entry_id: uuid.UUID, db: Db, user: CurrentUser, schedu
         scheduled_at = datetime.combine(scheduled_date, entry.starts_at, tzinfo=CLASSROOM_TZ)
         session = db.query(LectureSession).filter_by(timetable_entry_id=entry.id, scheduled_at=scheduled_at).first()
     if not session:
-        raise HTTPException(404, "No lecture session exists for this timetable slot")
+        return {"session": None, "attendance": None, "testing_summary": None}
     return {
         "session": session_payload(db, session),
         "attendance": attendance_report(db, session) if session.session_type == "scheduled" else None,
@@ -1661,7 +1661,7 @@ def get_faculty_testing_session_detail(session_id: uuid.UUID, db: Db, user: Curr
         raise HTTPException(404, "Testing session not found")
     return {
         "session": session_payload(db, session),
-        "testing_summary": testing_session_summary(db, session),
+        "testing_summary": testing_session_report(db, session),
     }
 
 
@@ -1731,7 +1731,7 @@ def recognize_lecture_attendance(
         db,
         session.division_id,
         body.frames,
-        min_confirmations=body.min_confirmations,
+        min_confirmations=max(2, body.min_confirmations),
     )
     now = datetime.now(timezone.utc)
     confirmed_ids = [uuid.UUID(str(item["student_id"])) for item in result["confirmed_students"]]
