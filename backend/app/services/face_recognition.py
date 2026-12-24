@@ -6,6 +6,7 @@ import base64
 import binascii
 import os
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -519,6 +520,7 @@ def enroll_student_face(
     db.commit()
     db.refresh(record)
     db.refresh(student)
+    invalidate_division_gallery_cache(student.division_id)
     return record
 
 
@@ -557,6 +559,21 @@ def delete_student_face_data(
         )
     )
     db.commit()
+    invalidate_division_gallery_cache(student.division_id)
+
+
+_gallery_cache_lock = threading.Lock()
+_gallery_cache: dict[tuple[uuid.UUID, uuid.UUID | None], tuple[float, int, dict[uuid.UUID, np.ndarray], dict[uuid.UUID, dict]]] = {}
+_GALLERY_CACHE_TTL_SECONDS = 15.0
+
+
+def invalidate_division_gallery_cache(division_id: uuid.UUID | None = None) -> None:
+    with _gallery_cache_lock:
+        if division_id is None:
+            _gallery_cache.clear()
+        else:
+            for key in [k for k in _gallery_cache if k[0] == division_id]:
+                _gallery_cache.pop(key, None)
 
 
 def load_division_gallery(
@@ -565,6 +582,14 @@ def load_division_gallery(
     batch_id: uuid.UUID | None = None,
 ) -> tuple[dict[uuid.UUID, np.ndarray], dict[uuid.UUID, dict]]:
     """Decrypt active, consenting, enrolled embeddings strictly scoped to one division."""
+    cache_key = (division_id, batch_id)
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        now_mono = time.monotonic()
+        with _gallery_cache_lock:
+            cached = _gallery_cache.get(cache_key)
+            if cached and (now_mono - cached[0]) < _GALLERY_CACHE_TTL_SECONDS:
+                return cached[2], cached[3]
+
     query = (
         db.query(Student, StudentFaceEmbedding, Division, Department, Batch)
         .join(StudentFaceEmbedding, StudentFaceEmbedding.student_id == Student.id)
@@ -620,6 +645,8 @@ def load_division_gallery(
             "batch_name": batch.name if batch else None,
             "face_enrollment_status": student.face_enrollment_status,
         }
+    with _gallery_cache_lock:
+        _gallery_cache[cache_key] = (time.monotonic(), len(gallery), gallery, identities)
     return gallery, identities
 
 

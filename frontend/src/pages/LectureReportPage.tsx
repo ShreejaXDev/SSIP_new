@@ -63,6 +63,57 @@ type LectureReport = {
   attendance_percentage: number
   average_classroom_engagement: number | null
   engagement_distribution: Record<string, number>
+  classroom_engagement?: {
+    total_observations: number
+    eligible_observations: number
+    avg_people_detected: number
+    total_valid_crops: number
+    total_rejected_crops: number
+    counts: { oriented: number; diverted: number; obscured: number }
+    proportions: { oriented: number; diverted: number; obscured: number; insufficient_evidence: number }
+    orientation_index: number | null
+    combined_score?: number | null
+    score_breakdown?: {
+      body_gesture_score: number | null
+      face_cue_score: number | null
+      posture_movement_score: number | null
+    }
+    diverted_percentage: number | null
+    obscured_percentage: number | null
+    evidence_coverage_percentage: number
+    scoring_formula?: string
+    face_indicators?: {
+      avg_faces_detected: number | null
+      avg_face_confidence: number | null
+      head_orientation_forward_pct: number | null
+      gaze_direction: string
+    }
+    body_indicators?: {
+      avg_visible_keypoints: number | null
+      upright_shoulders_visible_total: number
+    }
+    avg_latency_ms: number | null
+    avg_fps: number | null
+    status: string
+    model_version?: string
+    elapsed_minutes?: number
+    time_windows?: {
+      interval_minutes: number
+      label: string
+      completed: boolean
+      status: string
+      total_observations: number
+      eligible_observations: number
+      avg_people_detected: number | null
+      valid_crop_count: number | null
+      rejected_crop_count: number | null
+      orientation_index: number | null
+      oriented_proportion: number | null
+      diverted_proportion: number | null
+      obscured_proportion: number | null
+      insufficient_evidence_proportion: number | null
+    }[]
+  }
   students: Student[]
   absent_students: Student[]
 }
@@ -177,6 +228,52 @@ export default function LectureReportPage() {
         />
       ) : (
         <>
+          {report.classroom_engagement && (
+            <Card className="border-2 border-[#800020]/20 bg-[#FDF2F4]/40">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#800020]">
+                    Total Overall Classroom Activity &amp; Orientation Score
+                  </p>
+                  <p className="mt-1 text-3xl font-extrabold text-[#1E293B]">
+                    {(report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index) != null
+                      ? `${report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index} / 100`
+                      : 'Insufficient evidence'}
+                  </p>
+                </div>
+                <StatusBadge
+                  tone={
+                    (report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index ?? -1) >= 75
+                      ? 'green'
+                      : (report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index ?? -1) >= 45
+                        ? 'amber'
+                        : 'slate'
+                  }
+                >
+                  {(report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index) == null
+                    ? 'Insufficient Evidence'
+                    : (report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index ?? 0) >= 75
+                      ? 'High Activity'
+                      : (report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index ?? 0) >= 45
+                        ? 'Moderate Activity'
+                        : 'Low Activity'}
+                </StatusBadge>
+              </div>
+              <p className="mt-3 text-sm leading-6 text-[#334155]">
+                {(report.classroom_engagement.combined_score ?? report.classroom_engagement.orientation_index) == null
+                  ? 'Insufficient visual evidence was recorded during this lecture to summarize classroom orientation and activity.'
+                  : `Calculated from ${report.classroom_engagement.total_observations} classroom observations (${report.classroom_engagement.evidence_coverage_percentage}% valid crop coverage). ` +
+                    `Body orientation (MobileNetV2): ${report.classroom_engagement.score_breakdown?.body_gesture_score ?? report.classroom_engagement.orientation_index ?? '—'}% oriented` +
+                    ` (${report.classroom_engagement.diverted_percentage ?? 0}% diverted, ${report.classroom_engagement.obscured_percentage ?? 0}% obscured). ` +
+                    (report.classroom_engagement.score_breakdown?.face_cue_score != null
+                      ? `Facial head-orientation forward: ${report.classroom_engagement.score_breakdown.face_cue_score}%. `
+                      : '') +
+                    (report.classroom_engagement.score_breakdown?.posture_movement_score != null
+                      ? `Pose/posture visibility: ${report.classroom_engagement.score_breakdown.posture_movement_score}%.`
+                      : '')}
+              </p>
+            </Card>
+          )}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <DashboardStatCard label="Total Enrolled" value={report.total_enrolled} icon={Users} tone="slate" />
             <DashboardStatCard label="Present" value={report.total_present} icon={CheckCircle2} tone="emerald" />
@@ -246,6 +343,215 @@ export default function LectureReportPage() {
               </div>
             </ChartCard>
           </div>
+
+          <Card>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[#1E293B]">
+                  Classroom Orientation &amp; Activity Summary (Anonymous)
+                </h2>
+                <p className="mt-0.5 text-xs text-[#64748B]">
+                  Observable classroom-level MobileNetV2 indicators · Model:{' '}
+                  <span className="font-mono">{report.classroom_engagement?.model_version ?? 'unavailable'}</span>
+                </p>
+              </div>
+              <StatusBadge
+                tone={
+                  report.classroom_engagement?.status === 'available' ? 'green' : 'amber'
+                }
+              >
+                {report.classroom_engagement?.status === 'available'
+                  ? 'Observations Recorded'
+                  : 'Insufficient Evidence'}
+              </StatusBadge>
+            </div>
+
+            {!report.classroom_engagement || report.classroom_engagement.total_observations === 0 ? (
+              <p className="text-sm text-[#64748B]">
+                No anonymous classroom engagement observations were recorded for this lecture session.
+              </p>
+            ) : (
+              <div className="space-y-5">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3 text-xs">
+                    <span className="text-[#64748B]">Classroom Orientation Index</span>
+                    <p className="mt-1 text-lg font-bold text-[#800020]">
+                      {report.classroom_engagement.orientation_index != null
+                        ? `${report.classroom_engagement.orientation_index} / 100`
+                        : 'Insufficient evidence'}
+                    </p>
+                    <span className="text-[#64748B]">
+                      Coverage: {report.classroom_engagement.evidence_coverage_percentage}%
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3 text-xs">
+                    <span className="text-[#64748B]">Observations &amp; Crops</span>
+                    <p className="mt-1 text-lg font-bold text-[#1E293B]">
+                      {report.classroom_engagement.total_valid_crops} /{' '}
+                      {report.classroom_engagement.total_rejected_crops}
+                    </p>
+                    <span className="text-[#64748B]">
+                      {report.classroom_engagement.total_observations} obs · Avg {report.classroom_engagement.avg_people_detected} people
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3 text-xs">
+                    <span className="text-[#64748B]">Oriented (Valid)</span>
+                    <p className="mt-1 text-lg font-bold text-emerald-700">
+                      {report.classroom_engagement.orientation_index != null
+                        ? `${report.classroom_engagement.orientation_index}%`
+                        : '—'}
+                    </p>
+                    <span className="text-[#64748B]">
+                      {report.classroom_engagement.counts.oriented} crops
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3 text-xs">
+                    <span className="text-[#64748B]">Diverted / Obscured</span>
+                    <p className="mt-1 text-lg font-bold text-amber-700">
+                      {report.classroom_engagement.diverted_percentage != null
+                        ? `${report.classroom_engagement.diverted_percentage}% / ${report.classroom_engagement.obscured_percentage}%`
+                        : '—'}
+                    </p>
+                    <span className="text-[#64748B]">
+                      {report.classroom_engagement.counts.diverted} diverted ·{' '}
+                      {report.classroom_engagement.counts.obscured} obscured
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3 text-xs">
+                    <span className="text-[#64748B]">Inference Speed</span>
+                    <p className="mt-1 text-lg font-bold text-[#1E293B]">
+                      {report.classroom_engagement.avg_latency_ms != null
+                        ? `${report.classroom_engagement.avg_latency_ms} ms`
+                        : '—'}
+                    </p>
+                    <span className="text-[#64748B]">
+                      {report.classroom_engagement.avg_fps != null
+                        ? `${report.classroom_engagement.avg_fps} avg fps`
+                        : 'No timing'}
+                    </span>
+                  </div>
+                </div>
+
+                {report.classroom_engagement.scoring_formula && (
+                  <p className="rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] px-3 py-2 text-xs text-[#475569]">
+                    <strong>Formula:</strong> {report.classroom_engagement.scoring_formula}
+                  </p>
+                )}
+
+                {(report.classroom_engagement.face_indicators || report.classroom_engagement.body_indicators) && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 text-xs text-[#334155]">
+                      <h3 className="font-semibold text-[#1E293B]">Face-Related Observable Indicators</h3>
+                      <p className="mt-1">
+                        Avg faces detected: <strong>{report.classroom_engagement.face_indicators?.avg_faces_detected ?? '—'}</strong> ·
+                        Avg confidence: <strong>{report.classroom_engagement.face_indicators?.avg_face_confidence ?? '—'}</strong>
+                      </p>
+                      <p className="mt-0.5 text-[#64748B]">
+                        Head orientation (facing forward):{' '}
+                        <strong>
+                          {report.classroom_engagement.face_indicators?.head_orientation_forward_pct != null
+                            ? `${report.classroom_engagement.face_indicators.head_orientation_forward_pct}%`
+                            : 'Unavailable'}
+                        </strong>
+                        {' '}· Gaze direction: <strong>Not implemented</strong>
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 text-xs text-[#334155]">
+                      <h3 className="font-semibold text-[#1E293B]">Body-Related Observable Indicators</h3>
+                      <p className="mt-1">
+                        Avg visible pose keypoints (of 17):{' '}
+                        <strong>{report.classroom_engagement.body_indicators?.avg_visible_keypoints ?? '—'}</strong>
+                      </p>
+                      <p className="mt-0.5 text-[#64748B]">
+                        Upright shoulders detected (total):{' '}
+                        <strong>{report.classroom_engagement.body_indicators?.upright_shoulders_visible_total ?? 0}</strong>
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {report.classroom_engagement.time_windows && (
+                  <div>
+                    <h3 className="mb-2 text-sm font-semibold text-[#1E293B]">
+                      15 / 30 / 45 / 60-Minute Interval Summaries
+                    </h3>
+                    <DataTable
+                      minWidth="min-w-[780px]"
+                      headers={
+                        <tr>
+                          <th className="px-4 py-2.5">Interval</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5">Observations</th>
+                          <th className="px-4 py-2.5">Avg People</th>
+                          <th className="px-4 py-2.5">Valid / Rejected</th>
+                          <th className="px-4 py-2.5">Index</th>
+                          <th className="px-4 py-2.5">Oriented</th>
+                          <th className="px-4 py-2.5">Diverted</th>
+                          <th className="px-4 py-2.5">Obscured</th>
+                          <th className="px-4 py-2.5">Insufficient</th>
+                        </tr>
+                      }
+                    >
+                      {report.classroom_engagement.time_windows.map((win) => (
+                        <tr key={win.interval_minutes} className="hover:bg-[#FAF9F6]">
+                          <td className="px-4 py-2.5 text-xs font-semibold text-[#1E293B]">
+                            {win.label}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs">
+                            <StatusBadge
+                              tone={
+                                !win.completed
+                                  ? 'slate'
+                                  : win.status === 'available'
+                                    ? 'green'
+                                    : 'amber'
+                              }
+                            >
+                              {win.status.replaceAll('_', ' ')}
+                            </StatusBadge>
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-[#475569]">
+                            {win.completed ? win.total_observations : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-[#475569]">
+                            {win.avg_people_detected ?? '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-[#475569]">
+                            {win.completed && win.valid_crop_count != null
+                              ? `${win.valid_crop_count} / ${win.rejected_crop_count ?? 0}`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs font-semibold text-[#800020]">
+                            {win.orientation_index != null ? `${win.orientation_index}` : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-[#475569]">
+                            {win.oriented_proportion != null
+                              ? `${(win.oriented_proportion * 100).toFixed(1)}%`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-[#475569]">
+                            {win.diverted_proportion != null
+                              ? `${(win.diverted_proportion * 100).toFixed(1)}%`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-[#475569]">
+                            {win.obscured_proportion != null
+                              ? `${(win.obscured_proportion * 100).toFixed(1)}%`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-[#475569]">
+                            {win.insufficient_evidence_proportion != null
+                              ? `${(win.insufficient_evidence_proportion * 100).toFixed(1)}%`
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </DataTable>
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
 
           <Card>
             <div className="mb-4">

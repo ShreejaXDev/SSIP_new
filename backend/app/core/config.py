@@ -20,6 +20,14 @@ class Settings(BaseSettings):
     face_match_margin: float = 0.08
     session_policy_mode: str = "testing"
     engagement_model_path: str | None = None
+    engagement_service_url: str = "http://127.0.0.1:8001"
+    engagement_service_timeout_seconds: float = 5.0
+    engagement_interval_ms: int = 2000
+    engagement_max_people: int = 25
+    engagement_model_version: str = "mobilenetv2-classroom-engagement-v1"
+    engagement_device: str = "auto"
+    engagement_weights_path: str | None = None
+    engagement_auto_start: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -61,6 +69,18 @@ class Settings(BaseSettings):
         if self.face_weights_dir:
             return Path(self.face_weights_dir)
         return Path(__file__).resolve().parents[3] / "ml_training" / "weights"
+
+    @property
+    def resolved_engagement_weights_path(self) -> Path:
+        if self.engagement_weights_path:
+            return Path(self.engagement_weights_path)
+        return (
+            Path(__file__).resolve().parents[3]
+            / "ml_training"
+            / "pretrained_engagement_test"
+            / "cache"
+            / "best_baseline.pth"
+        )
 
     @property
     def cors_origin_list(self) -> list[str]:

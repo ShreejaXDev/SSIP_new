@@ -111,11 +111,65 @@ type TestingSummary = {
   total_events: number
   engagement_status: {
     configured: boolean
+    service_reachable?: boolean
     status: string
+    model_version?: string
     category: string
     confidence: number | null
     message: string
   }
+  classroom_engagement?: ClassroomEngagementSummary
+}
+
+type LatestClassroomEngagement = {
+  model_version: string
+  device: string
+  people_detected: number
+  valid_crops: number
+  rejected_crops: number
+  counts: { oriented: number; diverted: number; obscured: number }
+  mean_probabilities: Record<string, number> | null
+  mean_confidence: number | null
+  evidence_status: string
+  detection_ms: number
+  inference_ms: number
+  total_ms: number
+  fps: number
+  error: string | null
+}
+
+type ClassroomEngagementSummary = {
+  total_observations: number
+  eligible_observations: number
+  avg_people_detected: number
+  total_valid_crops: number
+  total_rejected_crops: number
+  counts: { oriented: number; diverted: number; obscured: number }
+  proportions: { oriented: number; diverted: number; obscured: number; insufficient_evidence: number }
+  orientation_index: number | null
+  combined_score?: number | null
+  score_breakdown?: {
+    body_gesture_score: number | null
+    face_cue_score: number | null
+    posture_movement_score: number | null
+  }
+  diverted_percentage: number | null
+  obscured_percentage: number | null
+  evidence_coverage_percentage: number
+  scoring_formula?: string
+  avg_latency_ms: number | null
+  avg_fps: number | null
+  status: string
+  model_version?: string
+  elapsed_minutes?: number
+}
+
+type EngagementAnalysisResponse = {
+  session_id: string
+  session_type: string
+  engagement_status: TestingSummary['engagement_status']
+  latest_classroom_engagement: LatestClassroomEngagement
+  classroom_engagement: ClassroomEngagementSummary
 }
 
 type FrameDetection = {
@@ -144,14 +198,12 @@ type FrameAnalysisResponse = {
   frame_height: number
   faces_detected: number
   enrolled_gallery_size: number
+  face_recognition_ms?: number
+  total_ms?: number
   detections: FrameDetection[]
-  engagement: {
-    configured: boolean
-    status: string
-    category: string
-    confidence: number | null
-    message: string
-  }
+  engagement: TestingSummary['engagement_status']
+  latest_classroom_engagement?: LatestClassroomEngagement
+  classroom_engagement?: ClassroomEngagementSummary
   testing_summary: TestingSummary
 }
 
@@ -268,6 +320,7 @@ export default function ClassroomPage() {
   const [attendance, setAttendance] = useState<Attendance | null>(null)
   const [testingSummary, setTestingSummary] = useState<TestingSummary | null>(null)
   const [lastAnalysis, setLastAnalysis] = useState<FrameAnalysisResponse | null>(null)
+  const [engagementAnalysis, setEngagementAnalysis] = useState<EngagementAnalysisResponse | null>(null)
   const [topic, setTopic] = useState('')
   const [canFinalize, setCanFinalize] = useState(false)
   const [sessionLoading, setSessionLoading] = useState(true)
@@ -411,45 +464,78 @@ export default function ClassroomPage() {
     }
   }, [cameraActive, session?.id, stopCameraTracks])
 
-  // Draw real detection boxes over the live preview when testing analysis updates
+  const overlayBoxesRef = useRef<Map<string, { x: number; y: number; w: number; h: number }>>(new Map())
+
+  // Smoothly animate detection boxes over the live preview as the person moves
   useEffect(() => {
     const canvas = overlayRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     if (!isTestingSession || !cameraActive || !lastAnalysis || !lastAnalysis.detections.length) {
+      overlayBoxesRef.current.clear()
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       return
     }
-    const w = lastAnalysis.frame_width || 640
-    const h = lastAnalysis.frame_height || 360
+    const w = lastAnalysis.frame_width || 480
+    const h = lastAnalysis.frame_height || 270
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w
       canvas.height = h
     }
-    ctx.clearRect(0, 0, canvas.width, canvas.height)
-    for (const det of lastAnalysis.detections) {
-      if (!det.bbox) continue
-      const [bx, by, bw, bh] = det.bbox
-      const isMatched = det.status === 'matched' || det.status === 'recognized'
-      const stroke =
-        isMatched ? '#10B981' : det.status === 'uncertain' ? '#F59E0B' : '#F43F5E'
-      ctx.strokeStyle = stroke
-      ctx.lineWidth = 2.5
-      ctx.strokeRect(bx, by, bw, bh)
 
-      const tag =
-        isMatched && det.confidence != null
-          ? `${det.label} (${Math.round(det.confidence * 100)}%)`
-          : det.label
-      ctx.font = '600 12px Inter, system-ui, sans-serif'
-      const textWidth = ctx.measureText(tag).width
-      const boxY = Math.max(0, by - 22)
-      ctx.fillStyle = stroke
-      ctx.fillRect(bx, boxY, textWidth + 12, 20)
-      ctx.fillStyle = '#FFFFFF'
-      ctx.fillText(tag, bx + 6, boxY + 14)
+    const targets = lastAnalysis.detections.filter((d) => d.bbox != null)
+    const activeKeys = new Set<string>()
+    let rafId = 0
+    let frames = 0
+    const render = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      let moving = false
+      targets.forEach((det, idx) => {
+        if (!det.bbox) return
+        const [tx, ty, tw, th] = det.bbox
+        const key = det.student?.student_id ?? `${det.status}-${idx}`
+        activeKeys.add(key)
+        const prev = overlayBoxesRef.current.get(key)
+        const cur = prev
+          ? {
+              x: prev.x + (tx - prev.x) * 0.45,
+              y: prev.y + (ty - prev.y) * 0.45,
+              w: prev.w + (tw - prev.w) * 0.45,
+              h: prev.h + (th - prev.h) * 0.45,
+            }
+          : { x: tx, y: ty, w: tw, h: th }
+        overlayBoxesRef.current.set(key, cur)
+        if (Math.abs(tx - cur.x) > 0.5 || Math.abs(ty - cur.y) > 0.5) moving = true
+
+        const isMatched = det.status === 'matched' || det.status === 'recognized'
+        const stroke = isMatched ? '#10B981' : det.status === 'uncertain' ? '#F59E0B' : '#F43F5E'
+        ctx.strokeStyle = stroke
+        ctx.lineWidth = 2.5
+        ctx.strokeRect(cur.x, cur.y, cur.w, cur.h)
+
+        const tag =
+          isMatched && det.confidence != null
+            ? `${det.label} (${Math.round(det.confidence * 100)}%)`
+            : det.label
+        ctx.font = '600 12px Inter, system-ui, sans-serif'
+        const textWidth = ctx.measureText(tag).width
+        const boxY = Math.max(0, cur.y - 22)
+        ctx.fillStyle = stroke
+        ctx.fillRect(cur.x, boxY, textWidth + 12, 20)
+        ctx.fillStyle = '#FFFFFF'
+        ctx.fillText(tag, cur.x + 6, boxY + 14)
+      })
+      for (const k of Array.from(overlayBoxesRef.current.keys())) {
+        if (!activeKeys.has(k)) overlayBoxesRef.current.delete(k)
+      }
+      frames += 1
+      if (moving && frames < 15) {
+        rafId = window.requestAnimationFrame(render)
+      }
     }
+    rafId = window.requestAnimationFrame(render)
+    return () => window.cancelAnimationFrame(rafId)
   }, [isTestingSession, cameraActive, lastAnalysis])
 
   const startableInSlot =
@@ -473,14 +559,14 @@ export default function ClassroomPage() {
     try {
       const video = videoRef.current
       const canvas = document.createElement('canvas')
-      const w = Math.min(640, video.videoWidth || 640)
-      const h = Math.round(((video.videoHeight || 480) / (video.videoWidth || 640)) * w)
+      const w = Math.min(480, video.videoWidth || 480)
+      const h = Math.round(((video.videoHeight || 360) / (video.videoWidth || 480)) * w)
       canvas.width = w
       canvas.height = h
       const ctx = canvas.getContext('2d')
       if (!ctx) return
       ctx.drawImage(video, 0, 0, w, h)
-      const image = canvas.toDataURL('image/jpeg', 0.88)
+      const image = canvas.toDataURL('image/jpeg', 0.78)
       const { data } = await api.post<FrameAnalysisResponse>(`/faculty/lectures/${session.id}/analyze-frame`, {
         image,
       })
@@ -500,9 +586,44 @@ export default function ClassroomPage() {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return
       void analyzeTestingFrame()
-    }, 1800)
+    }, 350)
     return () => window.clearInterval(timer)
   }, [isTestingSession, cameraActive, cameraConnected, autoAnalyze, terminal, analyzeTestingFrame])
+
+  const analyzeScheduledEngagementFrame = useCallback(async () => {
+    if (!session || session.session_type === 'testing' || session.status !== 'engagement_monitoring' || terminal) return
+    if (!videoRef.current || videoRef.current.readyState < 2 || analyzingRef.current) return
+    analyzingRef.current = true
+    try {
+      const video = videoRef.current
+      const canvas = document.createElement('canvas')
+      const w = Math.min(640, video.videoWidth || 640)
+      const h = Math.round(((video.videoHeight || 480) / (video.videoWidth || 640)) * w)
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(video, 0, 0, w, h)
+      const image = canvas.toDataURL('image/jpeg', 0.88)
+      const { data } = await api.post<EngagementAnalysisResponse>(`/faculty/lectures/${session.id}/analyze-engagement`, {
+        image,
+      })
+      setEngagementAnalysis(data)
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      analyzingRef.current = false
+    }
+  }, [session, terminal])
+
+  useEffect(() => {
+    if (isTestingSession || session?.status !== 'engagement_monitoring' || !cameraActive || !cameraConnected || terminal) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      void analyzeScheduledEngagementFrame()
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [isTestingSession, session?.status, cameraActive, cameraConnected, terminal, analyzeScheduledEngagementFrame])
 
   async function startLecture(event: FormEvent) {
     event.preventDefault()
@@ -988,16 +1109,57 @@ export default function ClassroomPage() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#64748B]">
                           <Activity className="size-3.5 text-[#800020]" />
-                          Engagement Model Status
+                          Engagement Model Status (MobileNetV2)
                         </span>
-                        <StatusBadge tone={engagementDisplay?.configured ? 'green' : 'amber'}>
-                          {engagementDisplay?.configured ? 'Model Loaded' : 'Insufficient Evidence'}
+                        <StatusBadge tone={engagementDisplay?.service_reachable ? 'green' : engagementDisplay?.configured ? 'amber' : 'red'}>
+                          {engagementDisplay?.service_reachable
+                            ? 'Pipeline Ready'
+                            : engagementDisplay?.configured
+                              ? 'Service Offline'
+                              : 'Insufficient Evidence'}
                         </StatusBadge>
                       </div>
                       <p className="mt-1.5 text-xs text-[#475569]">
-                        {engagementDisplay?.message ??
-                          'Engagement classifier runs separately from face recognition and never emits synthetic percentages.'}
+                        {lastAnalysis?.latest_classroom_engagement?.error
+                          ? lastAnalysis.latest_classroom_engagement.error
+                          : engagementDisplay?.message ??
+                            'Observable orientation/activity indicators only — anonymous classroom-level aggregate.'}
                       </p>
+                      {lastAnalysis?.latest_classroom_engagement && !lastAnalysis.latest_classroom_engagement.error && (
+                        <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs text-[#334155] sm:grid-cols-4">
+                          <div>People: <strong>{lastAnalysis.latest_classroom_engagement.people_detected}</strong></div>
+                          <div>Valid crops: <strong>{lastAnalysis.latest_classroom_engagement.valid_crops}</strong></div>
+                          <div>Rejected: <strong>{lastAnalysis.latest_classroom_engagement.rejected_crops}</strong></div>
+                          <div>
+                            Latency / FPS:{' '}
+                            <strong>
+                              {lastAnalysis.latest_classroom_engagement.total_ms.toFixed(0)}ms ·{' '}
+                              {lastAnalysis.latest_classroom_engagement.fps.toFixed(1)} fps
+                            </strong>
+                          </div>
+                          <div className="col-span-2 sm:col-span-4 text-[#475569]">
+                            Latest orientation counts — Oriented: <strong>{lastAnalysis.latest_classroom_engagement.counts.oriented}</strong> ·
+                            Diverted: <strong>{lastAnalysis.latest_classroom_engagement.counts.diverted}</strong> ·
+                            Obscured: <strong>{lastAnalysis.latest_classroom_engagement.counts.obscured}</strong>
+                          </div>
+                          {lastAnalysis.classroom_engagement && (
+                            <div className="col-span-2 sm:col-span-4 border-t border-[#E2E8F0] pt-1.5 text-[#334155]">
+                              Combined Activity Score:{' '}
+                              <strong>
+                                {(lastAnalysis.classroom_engagement.combined_score ?? lastAnalysis.classroom_engagement.orientation_index) != null
+                                  ? `${lastAnalysis.classroom_engagement.combined_score ?? lastAnalysis.classroom_engagement.orientation_index} / 100`
+                                  : 'Insufficient evidence'}
+                              </strong>
+                              {lastAnalysis.face_recognition_ms != null && (
+                                <> · Face ID: <strong>{lastAnalysis.face_recognition_ms}ms</strong></>
+                              )}
+                              {lastAnalysis.classroom_engagement.diverted_percentage != null && (
+                                <> · Diverted: <strong>{lastAnalysis.classroom_engagement.diverted_percentage}%</strong> · Obscured: <strong>{lastAnalysis.classroom_engagement.obscured_percentage}%</strong></>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </Card>
 
@@ -1249,10 +1411,58 @@ export default function ClassroomPage() {
 
                 <div className="space-y-5">
                   <Card>
-                    <h2 className="text-base font-bold text-[#1E293B]">Engagement Monitoring Phase</h2>
-                    <p className="mt-2 text-sm leading-6 text-[#64748B]">
-                      Activity analysis is unavailable. The report will show insufficient evidence when no validated observations are recorded.
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-base font-bold text-[#1E293B]">Engagement Monitoring Phase</h2>
+                      <StatusBadge
+                        tone={
+                          engagementAnalysis?.engagement_status?.service_reachable
+                            ? 'green'
+                            : engagementAnalysis?.engagement_status?.configured
+                              ? 'amber'
+                              : 'slate'
+                        }
+                      >
+                        {engagementAnalysis?.engagement_status?.service_reachable
+                          ? 'Pipeline Active'
+                          : engagementAnalysis?.engagement_status?.status?.replaceAll('_', ' ') ?? 'Monitoring'}
+                      </StatusBadge>
+                    </div>
+                    <p className="mt-2 text-xs leading-5 text-[#64748B]">
+                      Observable orientation/activity indicators only (anonymous classroom-level aggregate; never linked to student attendance or identity).
                     </p>
+                    {engagementAnalysis?.latest_classroom_engagement?.error ? (
+                      <div className="mt-3">
+                        <Notice tone="error">{engagementAnalysis.latest_classroom_engagement.error}</Notice>
+                      </div>
+                    ) : engagementAnalysis?.latest_classroom_engagement ? (
+                      <div className="mt-3 space-y-2 rounded-xl border border-[#E2E8F0] bg-[#FAF9F6] p-3 text-xs text-[#334155]">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>People detected: <strong>{engagementAnalysis.latest_classroom_engagement.people_detected}</strong></div>
+                          <div>Valid / Rejected: <strong>{engagementAnalysis.latest_classroom_engagement.valid_crops} / {engagementAnalysis.latest_classroom_engagement.rejected_crops}</strong></div>
+                          <div>Latency: <strong>{engagementAnalysis.latest_classroom_engagement.total_ms.toFixed(0)} ms</strong></div>
+                          <div>FPS: <strong>{engagementAnalysis.latest_classroom_engagement.fps.toFixed(1)}</strong></div>
+                        </div>
+                        <div className="border-t border-[#E2E8F0] pt-2 text-[#475569]">
+                          Latest: Oriented <strong>{engagementAnalysis.latest_classroom_engagement.counts.oriented}</strong> ·
+                          Diverted <strong>{engagementAnalysis.latest_classroom_engagement.counts.diverted}</strong> ·
+                          Obscured <strong>{engagementAnalysis.latest_classroom_engagement.counts.obscured}</strong>
+                        </div>
+                        <div className="text-[#64748B]">
+                          Orientation Index:{' '}
+                          <strong>
+                            {engagementAnalysis.classroom_engagement.orientation_index != null
+                              ? `${engagementAnalysis.classroom_engagement.orientation_index} / 100`
+                              : 'Insufficient evidence'}
+                          </strong>
+                          {' '}· Observations: <strong>{engagementAnalysis.classroom_engagement.total_observations}</strong> ·
+                          Valid crops: <strong>{engagementAnalysis.classroom_engagement.total_valid_crops}</strong>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-3 text-xs text-[#64748B]">
+                        Waiting for camera frames from the active lecture stream…
+                      </p>
+                    )}
                   </Card>
 
                   <Card>

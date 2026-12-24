@@ -1,5 +1,7 @@
 import json
+import time as pytime
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
 from statistics import mean
 from collections import defaultdict
@@ -16,6 +18,12 @@ from app.models import (AcademicYear, AttendanceRecord, AttendanceStatus, Batch,
                         StudentEngagementSummary, Subject, TestingRecognitionEvent,
                         TimetableEntry, User, Role)
 from app.dependencies import scoped_department
+from app.services.engagement_inference import (aggregate_classroom_engagement,
+                                               analyze_classroom_engagement_frame,
+                                               extract_observable_face_signals,
+                                               get_engagement_service_health,
+                                               match_face_to_person_crop,
+                                               record_anonymous_engagement_observation)
 from app.services.face_recognition import (decode_base64_image, default_engine,
                                            load_division_gallery, match_embedding)
 
@@ -262,7 +270,15 @@ def create_final_report(db: Session, session: LectureSession) -> LectureReport:
     require_scheduled_session(session)
     total, present, _ = attendance_counts(db, session)
     summaries = db.query(StudentEngagementSummary).filter(StudentEngagementSummary.lecture_session_id == session.id, StudentEngagementSummary.score.is_not(None)).all()
-    average_engagement = mean([summary.score for summary in summaries]) if summaries else None
+    if summaries:
+        average_engagement = mean([summary.score for summary in summaries])
+    else:
+        anon_obs = db.query(EngagementObservation).filter(
+            EngagementObservation.lecture_session_id == session.id,
+            EngagementObservation.student_id.is_(None),
+            EngagementObservation.score.is_not(None),
+        ).all()
+        average_engagement = mean([obs.score for obs in anon_obs]) if anon_obs else None
     report = db.query(LectureReport).filter_by(lecture_session_id=session.id).first()
     if not report:
         report = LectureReport(lecture_session_id=session.id)
@@ -386,7 +402,9 @@ def report_payload(db: Session, session: LectureSession) -> dict:
     subject = db.get(Subject, session.subject_id)
     division = db.get(Division, session.division_id)
     summaries = {summary.student_id: summary for summary in db.query(StudentEngagementSummary).filter_by(lecture_session_id=session.id).all()}
-    return _build_report_dict(session, report, attendance, subject, division, summaries)
+    payload = _build_report_dict(session, report, attendance, subject, division, summaries)
+    payload["classroom_engagement"] = aggregate_classroom_engagement(db, session)
+    return payload
 
 
 def batch_report_payloads(db: Session, sessions: list[LectureSession]) -> list[dict]:
@@ -468,22 +486,7 @@ def session_payload(db: Session, session: LectureSession) -> dict:
 
 def engagement_model_status() -> dict:
     """Report actual engagement model availability without fabricating scores."""
-    from pathlib import Path
-
-    default_model = Path(__file__).resolve().parents[3] / "ml_training" / "private" / "model.json"
-    model_path = Path(settings.engagement_model_path) if settings.engagement_model_path else default_model
-    configured = model_path.exists()
-    return {
-        "configured": configured,
-        "status": "awaiting_temporal_window" if configured else "insufficient_evidence",
-        "category": "insufficient_evidence",
-        "confidence": None,
-        "message": (
-            "Engagement model loaded; requires >= 8 temporal pose/landmark samples over >= 5 seconds."
-            if configured
-            else "No trained classroom engagement classifier configured; returning insufficient_evidence rather than simulated scores."
-        ),
-    }
+    return get_engagement_service_health()
 
 
 def testing_session_summary(db: Session, session: LectureSession) -> dict:
@@ -583,6 +586,7 @@ def testing_session_summary(db: Session, session: LectureSession) -> dict:
         "total_events": len(events),
         "engagement": engagement_model_status(),
         "engagement_status": engagement_model_status(),
+        "classroom_engagement": aggregate_classroom_engagement(db, session),
         "recent_events": recent_events,
     }
 
@@ -637,15 +641,43 @@ def analyze_live_frame(db: Session, session: LectureSession, image_b64: str) -> 
     if session.status in TERMINAL_SESSION_STATUSES:
         raise HTTPException(409, "Cannot analyze frames on a completed or stopped session")
 
+    t_start = pytime.perf_counter()
     frame = decode_base64_image(image_b64)
-    faces = default_engine.extract_all_faces_from_classroom(frame)
     gallery, identities = load_division_gallery(db, session.division_id)
+
+    def _run_faces():
+        t0 = pytime.perf_counter()
+        res = default_engine.extract_all_faces_from_classroom(frame)
+        return res, round((pytime.perf_counter() - t0) * 1000, 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        face_future = pool.submit(_run_faces)
+        eng_future = pool.submit(analyze_classroom_engagement_frame, image_b64, None, True)
+        faces, face_ms = face_future.result()
+        classroom_frame_eng = eng_future.result()
+
     eng = engagement_model_status()
     now = datetime.now(timezone.utc)
+    people_crops = classroom_frame_eng.get("people") or []
+    face_signals = extract_observable_face_signals(image_b64) if faces else {
+        "faces_detected": 0,
+        "face_visible_count": 0,
+        "face_confidence_mean": None,
+        "head_orientation": "unavailable",
+        "gaze_direction": "not_implemented",
+    }
+    if classroom_frame_eng.get("evidence_status") != "error":
+        classroom_frame_eng["face_indicators"] = face_signals
+        record_anonymous_engagement_observation(db, session, classroom_frame_eng, observed_at=now)
 
     frame_detections = []
     for validation, vec in faces:
         bbox = list(validation.bbox) if validation.bbox else None
+        indiv = match_face_to_person_crop(
+            bbox,
+            people_crops,
+            head_orientation=face_signals.get("head_orientation", "unavailable"),
+        )
         if not validation.quality_ok or vec is None:
             detection_item = {
                 "status": "uncertain_manual_verification",
@@ -654,8 +686,9 @@ def analyze_live_frame(db: Session, session: LectureSession, image_b64: str) -> 
                 "bbox": bbox,
                 "message": validation.message,
                 "student": None,
-                "engagement_category": eng["category"],
-                "engagement_confidence": eng["confidence"],
+                "engagement_category": indiv["category"],
+                "engagement_confidence": indiv["confidence"],
+                "engagement_score": indiv["combined_score"],
             }
             if session.session_type == "testing":
                 db.add(
@@ -667,8 +700,9 @@ def analyze_live_frame(db: Session, session: LectureSession, image_b64: str) -> 
                         confidence=validation.detection_confidence,
                         face_detected=True,
                         face_count=len(faces),
-                        engagement_category=eng["category"],
-                        engagement_confidence=eng["confidence"],
+                        engagement_category=indiv["category"],
+                        engagement_confidence=indiv["confidence"],
+                        indicators_json=json.dumps(indiv.get("breakdown") or {}),
                     )
                 )
             frame_detections.append(detection_item)
@@ -692,8 +726,9 @@ def analyze_live_frame(db: Session, session: LectureSession, image_b64: str) -> 
             "bbox": bbox,
             "message": match["message"],
             "student": identity,
-            "engagement_category": eng["category"],
-            "engagement_confidence": eng["confidence"],
+            "engagement_category": indiv["category"],
+            "engagement_confidence": indiv["confidence"],
+            "engagement_score": indiv["combined_score"],
         }
         if session.session_type == "testing":
             db.add(
@@ -706,15 +741,17 @@ def analyze_live_frame(db: Session, session: LectureSession, image_b64: str) -> 
                     runner_up_gap=match["runner_up_gap"],
                     face_detected=True,
                     face_count=len(faces),
-                    engagement_category=eng["category"],
-                    engagement_confidence=eng["confidence"],
+                    engagement_category=indiv["category"],
+                    engagement_confidence=indiv["confidence"],
+                    indicators_json=json.dumps(indiv.get("breakdown") or {}),
                 )
             )
         frame_detections.append(detection_item)
 
-    if session.session_type == "testing" and frame_detections:
+    if session.session_type == "testing":
         db.commit()
 
+    total_ms = round((pytime.perf_counter() - t_start) * 1000, 1)
     return {
         "session_id": str(session.id),
         "session_type": session.session_type,
@@ -722,9 +759,34 @@ def analyze_live_frame(db: Session, session: LectureSession, image_b64: str) -> 
         "frame_height": int(frame.shape[0]),
         "faces_detected": len(faces),
         "enrolled_gallery_size": len(gallery),
+        "face_recognition_ms": face_ms,
+        "total_ms": total_ms,
         "detections": frame_detections,
         "engagement": eng,
+        "latest_classroom_engagement": classroom_frame_eng,
+        "classroom_engagement": aggregate_classroom_engagement(db, session),
         "testing_summary": testing_session_summary(db, session) if session.session_type == "testing" else None,
+    }
+
+
+def analyze_engagement_frame(db: Session, session: LectureSession, image_b64: str) -> dict:
+    """Analyze a live classroom frame for anonymous MobileNetV2 engagement only."""
+    if session.status in TERMINAL_SESSION_STATUSES:
+        raise HTTPException(409, "Cannot analyze frames on a completed or stopped session")
+    if session.session_type == "scheduled" and session.status != LectureStatus.ENGAGEMENT_MONITORING:
+        raise HTTPException(409, "Engagement monitoring is not active for this lecture session")
+    decode_base64_image(image_b64)
+    eng_status = engagement_model_status()
+    classroom_frame_eng = analyze_classroom_engagement_frame(image_b64)
+    if classroom_frame_eng.get("evidence_status") != "error":
+        record_anonymous_engagement_observation(db, session, classroom_frame_eng)
+        db.commit()
+    return {
+        "session_id": str(session.id),
+        "session_type": session.session_type,
+        "engagement_status": eng_status,
+        "latest_classroom_engagement": classroom_frame_eng,
+        "classroom_engagement": aggregate_classroom_engagement(db, session),
     }
 
 
@@ -813,6 +875,7 @@ def list_testing_sessions(db: Session, user: User) -> list[dict]:
             if session.started_at
             else 0
         )
+        ce = aggregate_classroom_engagement(db, session)
         results.append({
             "id": str(session.id),
             "timetable_entry_id": str(session.timetable_entry_id) if session.timetable_entry_id else None,
@@ -836,7 +899,8 @@ def list_testing_sessions(db: Session, user: User) -> list[dict]:
             "unknown_faces_count": unknown_count,
             "uncertain_faces_count": uncertain_count,
             "total_events": len(ev_list),
-            "engagement_status": "insufficient_evidence",
+            "engagement_status": ce["status"],
+            "classroom_engagement": ce,
         })
     return results
 

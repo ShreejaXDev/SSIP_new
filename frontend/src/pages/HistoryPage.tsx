@@ -79,12 +79,18 @@ type TestingSessionSummary = {
   unknown_faces_count: number
   uncertain_faces_count: number
   total_events: number
-  engagement_status: {
+  engagement_status: string | {
     configured: boolean
     status: string
     category: string
     confidence: number | null
     message: string
+  }
+  classroom_engagement?: {
+    combined_score: number | null
+    orientation_index: number | null
+    total_observations: number
+    status: string
   }
 }
 
@@ -358,6 +364,7 @@ export default function HistoryPage() {
                   <th className="px-4 py-3">Duration</th>
                   <th className="px-4 py-3">Recognized</th>
                   <th className="px-4 py-3">Unknown</th>
+                  <th className="px-4 py-3">Engagement</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Details</th>
                 </tr>
@@ -386,6 +393,11 @@ export default function HistoryPage() {
                   </td>
                   <td className="px-4 py-3 text-xs font-bold text-emerald-700">{item.recognized_students_count}</td>
                   <td className="px-4 py-3 text-xs font-semibold text-rose-700">{item.unknown_faces_count}</td>
+                  <td className="px-4 py-3 text-xs font-semibold text-[#1E293B]">
+                    {(item.classroom_engagement?.combined_score ?? item.classroom_engagement?.orientation_index) != null
+                      ? `${item.classroom_engagement?.combined_score ?? item.classroom_engagement?.orientation_index} / 100`
+                      : 'Insufficient evidence'}
+                  </td>
                   <td className="px-4 py-3">
                     <StatusBadge tone={statusToneFor(item.status)}>{item.status.replaceAll('_', ' ')}</StatusBadge>
                   </td>

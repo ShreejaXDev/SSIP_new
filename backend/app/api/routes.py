@@ -28,7 +28,9 @@ from app.security import create_access_token, hash_password, verify_password
 from app.services.face_recognition import (decode_base64_image, default_engine,
                                            delete_student_face_data, enroll_student_face,
                                            identify_student_in_division, recognize_classroom_frames)
+from app.services.engagement_inference import get_engagement_service_health
 from app.services.lecture_workflow import (CLASSROOM_TZ, TERMINAL_SESSION_STATUSES,
+                                           analyze_engagement_frame,
                                            analyze_live_frame, attendance_counts,
                                            attendance_report, batch_report_payloads,
                                            create_final_report, faculty_profile,
@@ -1473,6 +1475,19 @@ def get_faculty_lecture(session_id: uuid.UUID, db: Db, user: CurrentUser):
 def analyze_lecture_frame(session_id: uuid.UUID, body: LiveFrameAnalyzeInput, db: Db, user: CurrentUser):
     session = owned_session(db, user, session_id)
     return analyze_live_frame(db, session, body.image)
+
+
+@router.post("/faculty/lectures/{session_id}/analyze-engagement")
+def analyze_lecture_engagement_frame(session_id: uuid.UUID, body: LiveFrameAnalyzeInput, db: Db, user: CurrentUser):
+    session = owned_session(db, user, session_id)
+    return analyze_engagement_frame(db, session, body.image)
+
+
+@router.get("/faculty/engagement-status")
+def faculty_engagement_status(user: CurrentUser):
+    if user.role not in (Role.FACULTY, Role.HOD):
+        raise HTTPException(403, "Faculty or HOD role required")
+    return get_engagement_service_health()
 
 
 @router.post("/faculty/lectures/{session_id}/stop-testing")
